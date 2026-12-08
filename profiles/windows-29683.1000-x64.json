@@ -1,0 +1,49 @@
+{
+  "binaries": {
+    "cmimageworker.exe": "7be6a3b0491a336ee092426c932647685be1292826c9f2657da34644d683a992",
+    "cmservice.dll": "115379bb7ec69f3f23f252b1f4cad0ea3992acc8b3b3dbb5cd134ae1c89b8dab",
+    "wcifs.sys": "23c1d1a6ca8788b41877af0a2f923fb980f8bb978e185aac580ef96aedf7cc1f",
+    "wcimage.dll": "227b4138312bbd18bbcd44b0166b92f1211ec358ef280d723376edfc4b7463df"
+  },
+  "environment": {
+    "installed_languages": [
+      "ko-KR"
+    ],
+    "packages_fingerprint": "fe30f092aa0d63144fd90c3b25d819a87f6ee8693f09a7dbbfe2497ef3da2c42",
+    "system_ui_language": 1042
+  },
+  "execution_contract": "unverified",
+  "generated": {
+    "host_fingerprint": "sha256:88b603e3f9b9b86268a85dbc1fa363adbc8725f2542cb57369441289c1b5ba7e",
+    "tool_version": "0.2.0"
+  },
+  "id": "windows-29683.1000-professional-x64-ko-KR",
+  "kind": "dbi.observation-profile",
+  "observed_at": "2026-10-26T19:20:45.263Z",
+  "os": {
+    "architecture": "x64",
+    "build": 29683,
+    "edition": "Professional",
+    "ubr": 1000
+  },
+  "recipe": {
+    "component": "amd64_microsoft-windows-professional-config_31bf3856ad364e35_10.0.29683.1000_none_658830872fef46aa",
+    "files": {
+      "Adjustments.json": "bedcc74943c5d3a0b130d9a1af18a2e77e6fbc7069b0cebc08aee6b8f8a708c6",
+      "Metadata.json": "2387cb9248e7d5cb049514c49bce6f26848199fd5cd43d3e0f5ef96184ceb3a8",
+      "Professional.xml": "7fb10b07db6f4664237e2bbe4c407b6aa7e56dca3fa940c6bf9f9c4eea1574f0"
+    }
+  },
+  "schema_version": 1,
+  "selection_basis": "recipe: CBS SideBySide winner 10.0.29683.1000; servicing_stack: CBS SideBySide winner 10.0.29683.1000; not a highest-version rule",
+  "servicing_stack": {
+    "component": "amd64_microsoft-windows-servicingstack_31bf3856ad364e35_10.0.29683.1000_none_744b1c49802c0a56",
+    "files": {
+      "CbsCore.dll": "447ed6683e9994f1c804fd588a84925728ee19e91e07643a345666ed6eaad2a6",
+      "containerworker.exe": "9a9251a51dfc2c05c7045e09b61226a6fac117e8f057f535246633ad1018b62c",
+      "turbocontainer.dll": "56f9d3e99f4608422e15f695c3f01cab00c7812777083ddf4906ab06b69217d6",
+      "turbostack.dll": "6c09f6a9051064a1161749bdee627eafcf4d3650420048059251c1087e15276a",
+      "wcp.dll": "569a8755b9e622ad1ffbf8cddcc0f04ea3ac6d9883b4efa2a6a2301571c7edb3"
+    }
+  }
+}

@@ -1,0 +1,18 @@
+# Build output, downloaded dependencies and run files (CMake requires the build under tmp/)
+/tmp/
+/out/
+/build/
+
+# Editors
+/.vs/
+/.vscode/
+*.user
+*.suo
+
+# This PC's own observations written next to dbictl (qualify)
+profiles.local/
+contracts.local/
+
+# Python
+__pycache__/
+*.pyc

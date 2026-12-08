@@ -1,0 +1,165 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "dbictl image layers v1; read-only: this PC's container base layers and whose they are",
+  "type": "object",
+  "required": [
+    "kind",
+    "schema_version",
+    "read_only",
+    "checked_at",
+    "host_build",
+    "base_descriptor",
+    "root",
+    "layers",
+    "this_build",
+    "other_builds",
+    "other_image_limit",
+    "room_for_new_image"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "kind": {
+      "const": "dbi.layer-census"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "read_only": {
+      "const": true
+    },
+    "checked_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "host_build": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+$",
+      "description": "CurrentBuild.UBR of this host"
+    },
+    "base_descriptor": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The host recipe's LayerMetadata.LayerId (the Windows Sandbox base); null when the recipe could not be read, and the Sandbox base then counts as other"
+    },
+    "root": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The work folder whose image records decide this_root; null when none was given"
+    },
+    "layers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "client",
+          "os_version",
+          "build",
+          "current_build",
+          "state",
+          "descriptor",
+          "first_boot_actions",
+          "role"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "client": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "os_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "build": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Build.Revision out of OSVersion; null when OSVersion is not four dotted numbers"
+          },
+          "current_build": {
+            "type": "boolean",
+            "description": "The layer's update revision is this host's, or could not be read"
+          },
+          "state": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "CmService State: 1 while a layer is being built (or after its build failed), 3 once persisted"
+          },
+          "descriptor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "first_boot_actions": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "role": {
+            "enum": [
+              "sandbox_base",
+              "this_root",
+              "other"
+            ]
+          }
+        }
+      }
+    },
+    "this_build": {
+      "type": "object",
+      "required": [
+        "total",
+        "sandbox_base",
+        "this_root",
+        "other"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sandbox_base": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "this_root": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "other": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "other_builds": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "other_image_limit": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "room_for_new_image": {
+      "type": "boolean"
+    }
+  }
+}

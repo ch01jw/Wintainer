@@ -1,0 +1,20 @@
+root = true
+
+[*]
+indent_style = space
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.{cpp,hpp,idl,ps1,py}]
+indent_size = 4
+
+[{CMakeLists.txt,*.cmake,*.json,*.yml,*.yaml}]
+indent_size = 2
+
+# Windows PowerShell 5.1 reads a BOM-less script in the system code page and breaks Korean text.
+[*.ps1]
+charset = utf-8-bom
+end_of_line = crlf
+
+[*.md]
+trim_trailing_whitespace = false

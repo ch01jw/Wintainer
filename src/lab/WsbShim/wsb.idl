@@ -1,0 +1,41 @@
+// WsbShim: the minimal "WindowsSandbox.exe manager" RPC endpoint that WindowsSandboxClient.exe requires
+// before it will connect (stage 1). Interface UUID, version and the three procs (opnum 0/1/2) are recovered
+// byte-for-byte from WindowsSandboxClient's MIDL client stub (binary-analyst Q9-Q12, WindowsSandboxClient.exe
+// SHA-256 3FB34CE6..., file version 10.0.26100.8875 as read on the user PC 2026-11-02; this comment said 9444
+// before): the client binds this interface over ncalrpc (endpoint resolved via the
+// endpoint mapper) and fails with 0x800706d9 (EPT_S_NOT_REGISTERED) when nothing has registered it. All three
+// procs are no-ops that return S_OK; the real session/pipe (\\.\pipe\<ContainerId>) is created by CmService
+// and the client drives stage-2 (rdpbase named-pipe connector + mstscax) itself.
+//
+// Wire (recovered proc/type format): opnum0 Initialize([in] handle_t, [in] GUID by value = FC_STRUCT 16B,
+// [out] new context_handle) -> HRESULT; opnum1 SessionConnected([in] context_handle, FC_BIND_CONTEXT IS_IN)
+// -> HRESULT; opnum2 Close([in,out] context_handle*, FC_BIND_CONTEXT IN|OUT|VIA_PTR) -> HRESULT.
+
+[
+    uuid(A2C2C5F7-CFD1-46EC-B469-075397620AFC),
+    version(1.0),
+    pointer_default(unique)
+]
+interface WsbRemoteClient
+{
+    // 16-byte GUID, same layout/alignment as the GUID the client marshals (FC_STRUCT align 4, size 0x10).
+    typedef struct _WSB_GUID {
+        unsigned long  Data1;
+        unsigned short Data2;
+        unsigned short Data3;
+        byte           Data4[8];
+    } WSB_GUID;
+
+    typedef [context_handle] void* WSB_SESSION_HANDLE;
+
+    long WsbRemoteClientInitialize(
+        [in]  handle_t            hBinding,
+        [in]  WSB_GUID            containerId,
+        [out] WSB_SESSION_HANDLE* phSession);   // opnum 0
+
+    long WsbRemoteSessionConnected(
+        [in]  WSB_SESSION_HANDLE  hSession);     // opnum 1
+
+    long WsbRemoteClientClose(
+        [in, out] WSB_SESSION_HANDLE* phSession);// opnum 2
+}

@@ -1,0 +1,46 @@
+{
+  "kind": "dbi.observation-profile",
+  "schema_version": 1,
+  "id": "windows-26200.9457-professional-x64-ko-KR",
+  "os": {
+    "build": 26200,
+    "ubr": 9457,
+    "edition": "Professional",
+    "architecture": "x64"
+  },
+  "binaries": {
+    "cmimageworker.exe": "d106809149c839e76d0f9b460373f89262d35a0300b775ccde002ce53e9296de",
+    "cmservice.dll": "dbc15fefaf1c933c30b732f32ad17eb4b246210a2443bd415f5fbed37ba8194c",
+    "wcifs.sys": "797977736b84869b194a86491cf5d5c2eb9b09f2ec13a4a8d87020d29327d0d3",
+    "wcimage.dll": "680f808f6ac13b513f7ee7ba0b8ed2bb8e43de11f147c9f7dcbb09b80d6c13db"
+  },
+  "recipe": {
+    "component": "amd64_microsoft-windows-professional-config_31bf3856ad364e35_10.0.26100.9457_none_9662c5f127108fad",
+    "files": {
+      "Adjustments.json": "38558e557b0acf4555796d9deb5b0dae04a95311ec26f6d6d49c7b2791aede22",
+      "Metadata.json": "2387cb9248e7d5cb049514c49bce6f26848199fd5cd43d3e0f5ef96184ceb3a8",
+      "Professional.xml": "7fb10b07db6f4664237e2bbe4c407b6aa7e56dca3fa940c6bf9f9c4eea1574f0"
+    }
+  },
+  "servicing_stack": {
+    "component": "amd64_microsoft-windows-servicingstack_31bf3856ad364e35_10.0.26100.9441_none_a5253a19774da03c",
+    "files": {
+      "CbsCore.dll": "9255cec12e3e4cea0098a4e180c607fd9014fb202ce263701d18a5739e594706",
+      "containerworker.exe": "cc219a8dd2e3b072f4135958d3d534656fde028e8f548b9fb9558ac5fde04621",
+      "turbocontainer.dll": "9190c143e7edefde6f99af316ce582c90dc0e9f20198b2aa8a70a9282a9b3316",
+      "turbostack.dll": "bcd3e682ddda6b6933461821bef251eaf6b83f3626fb06610f085725cd834b97",
+      "wcp.dll": "1c042048e601ee8e9651c13b03658f940724a0817e2e6841557190af6ee3e51c"
+    }
+  },
+  "environment": {
+    "packages_fingerprint": "42c93698f1b358abe8fe12527125c75e2d8643d2038b6a2390bf1370808ccc0a",
+    "installed_languages": [
+      "ko-KR"
+    ],
+    "system_ui_language": 1042
+  },
+  "execution_contract": "unverified",
+  "observed_at": "2026-09-24T12:47:32.957Z",
+  "evidence": "research/raw/2026-09-24-dbi-p1-212909/README.md",
+  "selection_basis": "Previously observed Professional recipe and servicing stack; not a highest-version rule."
+}

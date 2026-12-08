@@ -1,0 +1,161 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "dbictl sandbox status v1; read-only: is the user's Windows Sandbox running, is its platform busy",
+  "type": "object",
+  "required": [
+    "kind",
+    "schema_version",
+    "read_only",
+    "checked_at",
+    "running",
+    "platform_busy",
+    "processes",
+    "systems",
+    "other_owners",
+    "hcs"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "kind": {
+      "const": "dbi.sandbox-status"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "read_only": {
+      "const": true
+    },
+    "checked_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "running": {
+      "type": "boolean",
+      "description": "A Sandbox process name, or a compute system of kind user_sandbox"
+    },
+    "platform_busy": {
+      "type": "boolean",
+      "description": "A compute system of kind platform_busy: CmService runs a VM that is not a saved template"
+    },
+    "processes": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "WindowsSandboxRemoteSession.exe",
+          "vmmemWindowsSandbox",
+          "WindowsSandboxClient.exe"
+        ]
+      }
+    },
+    "systems": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "owner",
+          "state",
+          "runtime_template_id",
+          "kind",
+          "basis",
+          "template_owner"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string",
+            "description": "empty when the system has no Owner (a template clone)"
+          },
+          "state": {
+            "type": "string"
+          },
+          "runtime_template_id": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "user_sandbox",
+              "platform_busy"
+            ]
+          },
+          "basis": {
+            "enum": [
+              "owner",
+              "template_clone"
+            ]
+          },
+          "template_owner": {
+            "type": "string",
+            "description": "Owner of the listed system this one was restored from; empty when none or not listed"
+          }
+        }
+      }
+    },
+    "other_owners": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "HCS Owners that are none of WindowsSandbox, CmService, VMMS, WSL or dbi-workspace-<id>; recorded, never decided on"
+    },
+    "hcs": {
+      "type": "object",
+      "required": [
+        "status",
+        "hresult"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "enum": [
+            "ok",
+            "unavailable"
+          ]
+        },
+        "hresult": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "hcs": {
+            "properties": {
+              "status": {
+                "const": "unavailable"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "systems": {
+            "maxItems": 0
+          },
+          "platform_busy": {
+            "const": false
+          },
+          "other_owners": {
+            "maxItems": 0
+          }
+        }
+      }
+    }
+  ]
+}

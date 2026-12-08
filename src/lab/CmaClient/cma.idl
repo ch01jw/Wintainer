@@ -1,0 +1,30 @@
+// CmaClient: a minimal ncacn_hvsocket CLIENT for the CmAgent "Cma" RPC interface, to send FirstBootExperienceComplete
+// to a restored/materialize container so the guest CmAgent OnCreateSession hook releases and winlogon autologons.
+// Interface UUID {35DB90BE-...} v1.0 is STABLE across builds, but the proc numbers were RENUMBERED in 29683 (three
+// async "*2" procs removed -> everything shifted down by 3): WaitForFirstBootExperienceComplete opnum 8->5,
+// WaitForFirstBootNoLogon 9->6 (binary-analyst 2026-10-12, CmService/CmAgent 26100 vs 29683). The arg ABI is
+// unchanged (handle_t + 2x ulong [in] + long [out]). This IDL targets the 29683 numbering: dummies 0-4, then
+// WaitForFirstBootExperienceComplete at opnum 5 and WaitForFirstBootNoLogon at opnum 6. (On 26100, use 8/9 instead.)
+[
+    uuid(35DB90BE-2DA5-4AE0-AF08-61BACF680AE4),
+    version(1.0),
+    pointer_default(unique)
+]
+interface CmaRpc
+{
+    long CmaReserved0([in] handle_t h);   // opnum 0
+    long CmaReserved1([in] handle_t h);   // opnum 1
+    long CmaReserved2([in] handle_t h);   // opnum 2
+    long CmaReserved3([in] handle_t h);   // opnum 3
+    long CmaReserved4([in] handle_t h);   // opnum 4
+    long WaitForFirstBootExperienceComplete(
+        [in]  handle_t      hBinding,
+        [in]  unsigned long dwTimeout1,
+        [in]  unsigned long dwTimeout2,
+        [out] long*         pComplete);   // opnum 5 (29683)
+    long WaitForFirstBootNoLogon(
+        [in]  handle_t      hBinding,
+        [in]  unsigned long dwTimeout1,
+        [in]  unsigned long dwTimeout2,
+        [out] long*         pComplete);   // opnum 6 (29683)
+}

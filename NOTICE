@@ -1,0 +1,24 @@
+Wintainer
+Copyright 2026 The Wintainer Authors
+
+Licensed under the Apache License, Version 2.0. The license text is in the
+LICENSE file.
+
+This product includes material under other licenses:
+
+  * src/guest/WintainerDisplay/driver.cpp, the virtual display driver, is
+    adapted from the IndirectDisplay sample (IddSampleDriver) of
+    https://github.com/microsoft/Windows-driver-samples,
+    Copyright (c) Microsoft Corporation, and is licensed under the
+    Microsoft Public License (MS-PL). The license text is in
+    src/guest/WintainerDisplay/LICENSE-MSPL.txt.
+
+  * nlohmann/json 3.12.0 (https://github.com/nlohmann/json),
+    Copyright (c) 2013-2025 Niels Lohmann, MIT License. It is not kept in
+    this repository: the build downloads it and compiles it into the
+    executables. The license text is in
+    third_party/licenses/nlohmann-json-MIT.txt.
+
+Windows, Windows Sandbox and Hyper-V are trademarks of the Microsoft group
+of companies. Docker is a trademark of Docker, Inc. Wintainer is not
+affiliated with, sponsored by or endorsed by Microsoft or Docker, Inc.

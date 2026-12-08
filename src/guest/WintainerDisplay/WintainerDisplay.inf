@@ -1,0 +1,66 @@
+;
+; WintainerDisplay.inf - Wintainer Display, an indirect display (IddCx) driver for a Wintainer VM's console (D-20261110-02).
+; Installed inside the VM only, by WintainerDisplay.exe, on the root device Root\WintainerDisplay.
+;
+[Version]
+PnpLockDown=1
+Signature="$Windows NT$"
+ClassGUID={4D36E968-E325-11CE-BFC1-08002BE10318}
+Class=Display
+ClassVer=2.0
+Provider=%ManufacturerName%
+CatalogFile=WintainerDisplay.cat
+DriverVer=11/10/2026,1.0.0.0
+
+[Manufacturer]
+%ManufacturerName%=Standard,NTamd64.10.0...19041
+
+[Standard.NTamd64.10.0...19041]
+%DeviceName%=WintainerDisplay_Install, Root\WintainerDisplay
+
+[SourceDisksFiles]
+WintainerDisplay.dll=1
+
+[SourceDisksNames]
+1=%DiskName%
+
+[WintainerDisplay_Install.NT]
+Include=WUDFRD.inf
+Needs=WUDFRD.NT
+CopyFiles=UMDriverCopy
+
+[WintainerDisplay_Install.NT.hw]
+Include=WUDFRD.inf
+Needs=WUDFRD.NT.HW
+AddReg=WintainerDisplay_HardwareDeviceSettings
+
+[WintainerDisplay_HardwareDeviceSettings]
+HKR,,"UpperFilters",%REG_MULTI_SZ%,"IndirectKmd"
+HKR,"WUDF","DeviceGroupId",%REG_SZ%,"WintainerDisplayGroup"
+
+[WintainerDisplay_Install.NT.Services]
+Include=WUDFRD.inf
+Needs=WUDFRD.NT.Services
+
+[WintainerDisplay_Install.NT.Wdf]
+UmdfService=WintainerDisplay,WintainerDisplay_Install
+UmdfServiceOrder=WintainerDisplay
+UmdfKernelModeClientPolicy=AllowKernelModeClients
+
+[WintainerDisplay_Install]
+UmdfLibraryVersion=2.25.0
+ServiceBinary=%12%\UMDF\WintainerDisplay.dll
+UmdfExtensions=IddCx0102
+
+[DestinationDirs]
+UMDriverCopy=12,UMDF
+
+[UMDriverCopy]
+WintainerDisplay.dll
+
+[Strings]
+ManufacturerName="Wintainer"
+DiskName="Wintainer Display"
+DeviceName="Wintainer Display"
+REG_MULTI_SZ=0x00010000
+REG_SZ=0x00000000

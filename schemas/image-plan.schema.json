@@ -1,0 +1,495 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "dbictl image plan v1",
+  "type": "object",
+  "required": [
+    "kind",
+    "schema_version",
+    "tool_version",
+    "created_at",
+    "source",
+    "status",
+    "can_execute",
+    "host_fingerprint",
+    "image_key",
+    "profile",
+    "contract",
+    "blockers",
+    "file_checks",
+    "resource_policy",
+    "stages"
+  ],
+  "properties": {
+    "kind": {
+      "const": "dbi.image-plan"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "tool_version": {
+      "type": "string"
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "source": {
+      "enum": [
+        "live_inspection",
+        "offline_snapshot"
+      ]
+    },
+    "status": {
+      "enum": [
+        "blocked",
+        "ready_for_explicit_start"
+      ]
+    },
+    "can_execute": {
+      "type": "boolean"
+    },
+    "host_fingerprint": {
+      "$ref": "#/$defs/key"
+    },
+    "image_key": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/key"
+        }
+      ]
+    },
+    "profile": {
+      "type": "object",
+      "required": [
+        "id",
+        "status",
+        "inputs_match",
+        "execution_contract"
+      ],
+      "properties": {
+        "id": {
+          "type": [
+            "null",
+            "string"
+          ]
+        },
+        "status": {
+          "enum": [
+            "unmatched",
+            "observation_match",
+            "drifted",
+            "stale"
+          ]
+        },
+        "inputs_match": {
+          "type": "boolean"
+        },
+        "execution_contract": {
+          "enum": [
+            "unverified",
+            "verified_candidate"
+          ]
+        },
+        "source": {
+          "enum": [
+            "shipped",
+            "local",
+            "named",
+            "unspecified"
+          ],
+          "description": "Where the record came from: shipped with the package, this PC's own (profiles.local / contracts.local, D-20261030-02), named by --profiles/--contracts, or unspecified (handed in directly)."
+        },
+        "shadowed_shipped": {
+          "type": "boolean",
+          "description": "A local profile hides a shipped one for the same build; the shipped one is not used on this PC."
+        }
+      }
+    },
+    "contract": {
+      "type": "object",
+      "required": [
+        "status",
+        "id",
+        "applies",
+        "execution_supported",
+        "parts"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "missing",
+            "recorded"
+          ]
+        },
+        "id": {
+          "type": [
+            "null",
+            "string"
+          ]
+        },
+        "applies": {
+          "type": "boolean"
+        },
+        "execution_supported": {
+          "type": "boolean"
+        },
+        "parts": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "source": {
+          "enum": [
+            "shipped",
+            "local",
+            "named",
+            "unspecified"
+          ],
+          "description": "Where the record came from: shipped with the package, this PC's own (profiles.local / contracts.local, D-20261030-02), named by --profiles/--contracts, or unspecified (handed in directly). A local record is always a trial."
+        },
+        "shadowed_shipped": {
+          "type": "boolean",
+          "description": "A local contract hides the shipped record for this build."
+        },
+        "not_applied_reason": {
+          "enum": [
+            "profile_not_matched",
+            "profile_id_differs",
+            "record_source_mismatch",
+            "local_record_not_trial"
+          ],
+          "description": "Why a recorded contract does not apply (absent when it applies)."
+        }
+      },
+      "if": {
+        "properties": {
+          "status": {
+            "const": "recorded"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "parts": {
+            "required": [
+              "build_contract",
+              "boot_contract",
+              "guest_session_contract"
+            ]
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "id": {
+            "type": "null"
+          },
+          "applies": {
+            "const": false
+          },
+          "execution_supported": {
+            "const": false
+          },
+          "parts": {
+            "maxProperties": 0
+          }
+        }
+      }
+    },
+    "blockers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "code",
+          "detail"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "executor": {
+      "type": "object",
+      "required": [
+        "implemented",
+        "entrypoint",
+        "requires_live_verified_contract"
+      ],
+      "properties": {
+        "implemented": {
+          "const": true
+        },
+        "entrypoint": {
+          "const": "dbictl workspace start"
+        },
+        "requires_live_verified_contract": {
+          "const": true
+        }
+      }
+    },
+    "file_checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "group",
+          "name",
+          "matches"
+        ],
+        "properties": {
+          "group": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "matches": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "resource_policy": {
+      "type": "object",
+      "required": [
+        "adopt_existing_resources",
+        "host_resource_changes_performed",
+        "planned_new_types"
+      ],
+      "properties": {
+        "adopt_existing_resources": {
+          "const": false
+        },
+        "host_resource_changes_performed": {
+          "const": false
+        },
+        "planned_new_types": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "stages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "requires",
+          "output"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "requires": {
+            "type": "string"
+          },
+          "output": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "if": {
+    "properties": {
+      "profile": {
+        "properties": {
+          "execution_contract": {
+            "const": "unverified"
+          }
+        }
+      }
+    }
+  },
+  "then": {
+    "properties": {
+      "blockers": {
+        "contains": {
+          "properties": {
+            "code": {
+              "enum": [
+                "generation_contract_unverified",
+                "independent_boot_unverified",
+                "background_gui_unverified",
+                "execution_not_supported",
+                "execution_scope_unverified"
+              ]
+            }
+          },
+          "required": [
+            "code"
+          ]
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "can_execute": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "status": {
+            "const": "ready_for_explicit_start"
+          },
+          "source": {
+            "const": "live_inspection"
+          },
+          "blockers": {
+            "maxItems": 0
+          },
+          "image_key": {
+            "$ref": "#/$defs/key"
+          },
+          "profile": {
+            "properties": {
+              "inputs_match": {
+                "const": true
+              },
+              "execution_contract": {
+                "const": "verified_candidate"
+              }
+            }
+          },
+          "contract": {
+            "required": [
+              "execution_scope"
+            ],
+            "properties": {
+              "applies": {
+                "const": true
+              },
+              "execution_supported": {
+                "const": true
+              },
+              "execution_scope": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "version",
+                  "viewer_listener",
+                  "host_execution_context"
+                ],
+                "properties": {
+                  "version": {
+                    "type": "integer",
+                    "enum": [
+                      2,
+                      3
+                    ]
+                  },
+                  "viewer_listener": {
+                    "const": true
+                  },
+                  "automation_inputs_sha256": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "host_execution_context": {
+                    "const": "administrator_high"
+                  },
+                  "payload_sha256": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  }
+                },
+                "allOf": [
+                  {
+                    "if": {
+                      "properties": {
+                        "version": {
+                          "const": 2
+                        }
+                      }
+                    },
+                    "then": {
+                      "required": [
+                        "automation_inputs_sha256"
+                      ],
+                      "not": {
+                        "required": [
+                          "payload_sha256"
+                        ]
+                      }
+                    }
+                  },
+                  {
+                    "if": {
+                      "properties": {
+                        "version": {
+                          "const": 3
+                        }
+                      }
+                    },
+                    "then": {
+                      "required": [
+                        "automation_inputs_sha256",
+                        "payload_sha256"
+                      ]
+                    }
+                  }
+                ]
+              },
+              "parts": {
+                "required": [
+                  "build_contract",
+                  "boot_contract",
+                  "guest_session_contract"
+                ],
+                "properties": {
+                  "build_contract": {
+                    "const": "verified"
+                  },
+                  "boot_contract": {
+                    "const": "verified"
+                  },
+                  "guest_session_contract": {
+                    "const": "verified"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "status": {
+            "const": "blocked"
+          },
+          "blockers": {
+            "minItems": 1
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "key": {
+      "type": "string",
+      "pattern": "^sha256:[a-f0-9]{64}$"
+    }
+  }
+}

@@ -1,0 +1,54 @@
+{
+  "kind": "dbi.contract-trial",
+  "schema_version": 1,
+  "profile_id": "windows-26200.9711-professional-x64-ko-KR",
+  "updated_at": "2026-11-03",
+  "execution_supported": true,
+  "review_status": "TRIAL ONLY (D-20261028-01, D-20261028-03, D-20261028-04, D-20261103-01): no contract part is verified on 26200.9711. Scope v4 since 2026-11-03 (user: work for every version): this record approves the build, not a product version; any package's agent payload and layer inputs run on it under --trial-unverified-build. Last observed on this build with payload 4095140f (qualify desktop + 210 s hold, research/raw/2026-11-03-l0-qualify-oobe-pin-011733).",
+  "trial": {
+    "decision": "D-20261028-04",
+    "basis": "Boot/payload layout (DbiBoot in the layer, agent attached at run time) run end to end on L1 29683.1000 with a lab-only v3 trial contract: research/raw/2026-10-28-l1-boot-payload-163308 (new layer once, payload-only change reused it). Earlier 26200.9711 trial runs used the v2 in-layer layout (D-20261028-01). Viewer listener at boot (DbiBoot prepare_viewer_boot) on L1: research/raw/2026-10-28-l1-viewer-listener-202616.",
+    "consent": "workspace start --trial-unverified-build"
+  },
+  "execution_scope": {
+    "version": 4,
+    "viewer_listener": true,
+    "host_execution_context": "administrator_high"
+  },
+  "build_contract": {
+    "status": "trial",
+    "scope": "26200.9711 exact profile; call sequence assumed equal to the 29683.1000 record until observed here",
+    "automatic_layer_deletion": false
+  },
+  "boot_contract": {
+    "status": "trial",
+    "scope": "own Layer, product broker and CMS create container as on 29683.1000",
+    "uses_existing_sandbox": false
+  },
+  "guest_session_contract": {
+    "status": "trial",
+    "scope": "viewer=true; scope v4 pins no product version: the layer is keyed by the package's automation inputs (DbiBoot + generated setup, hashed the same way a v3 record pinned them; DbiBoot is built reproducibly since 2026-11-03, so a rebuild without a source change keeps the key with the same Build Tools; package-wintainer.ps1 refuses another DbiBoot than scripts/layer-inputs.json pins), the agent payload is whatever the package carries and DbiBoot installs it; guest steps contract 7",
+    "viewer_listener_contract": 7
+  },
+  "evidence": [
+    "research/raw/2026-10-28-l0-product-trial-093712",
+    "research/raw/2026-10-28-l0-product-warm-110420",
+    "research/raw/2026-10-28-useroobe-26200-static-135412",
+    "research/raw/2026-10-28-l1-boot-payload-163308",
+    "research/raw/2026-10-28-l1-viewer-listener-202616",
+    "research/raw/2026-11-03-l0-qualify-oobe-pin-011733"
+  ],
+  "product_acceptance_pending": [
+    "Every 26200.9711 contract part (this record is a trial)",
+    "P3-06 safe owned image/template deletion",
+    "P4-05 normal-user guest login",
+    "P5-03 template/restart policy",
+    "P5-04 resource and AutomationReady measurement",
+    "P5-05 update handling"
+  ],
+  "limits": [
+    "Scope v4 (D-20261103-01): no product-version pin. A DbiBoot or host action-file change still makes a new layer (the image key hashes the automation inputs), but needs no change to this record; a guest rebuild needs neither",
+    "What a new product version may change is covered by its own tests and the lab, not by this record; the guest's OOBE-monitor pin (build family + UserOOBE.dll hash, D-20261102-03) and the launcher's qualify desktop hold check this build's guest behaviour",
+    "Layers are deleted only with dbictl workspace image-retire (dry-run, --expect-layer, --trial-unverified-build on 26200)"
+  ]
+}

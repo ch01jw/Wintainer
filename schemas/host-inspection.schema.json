@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "dbictl host inspection v1",
+  "type": "object",
+  "required": ["kind", "schema_version", "tool_version", "read_only", "capture", "os", "token", "languages", "packages", "features", "servicing", "binaries", "recipes", "servicing_stacks", "hcs", "consistency"],
+  "properties": {
+    "kind": {"const": "dbi.host-inspection"},
+    "schema_version": {"const": 1},
+    "tool_version": {"type": "string"},
+    "read_only": {"const": true},
+    "capture": {
+      "type": "object", "required": ["started_at", "finished_at", "process_id"],
+      "properties": {"started_at": {"type": "string", "format": "date-time"}, "finished_at": {"type": "string", "format": "date-time"}, "process_id": {"$ref": "#/$defs/uint32"}}
+    },
+    "os": {
+      "$ref": "#/$defs/section",
+      "if": {"properties": {"status": {"const": "ok"}}},
+      "then": {"required": ["build", "ubr", "edition", "architecture"], "properties": {"build": {"$ref": "#/$defs/uint32"}, "ubr": {"$ref": "#/$defs/uint32"}, "edition": {"type": "string"}, "architecture": {"enum": ["x64", "arm64", "x86", "unknown"]}}}
+    },
+    "token": {
+      "$ref": "#/$defs/section",
+      "if": {"properties": {"status": {"const": "ok"}}},
+      "then": {"required": ["elevated", "administrator_enabled", "integrity_rid"], "properties": {"elevated": {"type": "boolean"}, "administrator_enabled": {"type": "boolean"}, "integrity_rid": {"$ref": "#/$defs/uint32"}}}
+    },
+    "languages": {
+      "$ref": "#/$defs/section",
+      "if": {"properties": {"status": {"const": "ok"}}},
+      "then": {"required": ["installed", "system_ui_language"], "properties": {"installed": {"type": "array", "items": {"type": "string"}, "uniqueItems": true}, "system_ui_language": {"$ref": "#/$defs/uint32"}}}
+    },
+    "packages": {
+      "$ref": "#/$defs/section",
+      "if": {"properties": {"status": {"const": "ok"}}},
+      "then": {
+        "required": ["records", "fingerprint", "count", "coverage"],
+        "properties": {
+          "count": {"$ref": "#/$defs/uint32"}, "coverage": {"type": "string"}, "fingerprint": {"$ref": "#/$defs/sha256"},
+          "records": {"type": "array", "maxItems": 20000, "items": {"type": "object", "required": ["identity", "current_state"], "properties": {"identity": {"type": "string"}, "current_state": {"$ref": "#/$defs/uint32"}}}}
+        }
+      }
+    },
+    "features": {
+      "$ref": "#/$defs/section",
+      "if": {"properties": {"status": {"const": "ok"}}},
+      "then": {"required": ["records"], "properties": {"records": {"type": "array", "items": {"type": "object", "required": ["name", "install_state"], "properties": {"name": {"type": "string"}, "install_state": {"$ref": "#/$defs/uint32"}}}}}}
+    },
+    "servicing": {
+      "$ref": "#/$defs/section",
+      "if": {"properties": {"status": {"const": "ok"}}},
+      "then": {"required": ["cbs_reboot_pending"], "properties": {"cbs_reboot_pending": {"type": "boolean"}}}
+    },
+    "binaries": {"type": "object", "additionalProperties": {"$ref": "#/$defs/file"}},
+    "recipes": {"$ref": "#/$defs/components"},
+    "servicing_stacks": {"$ref": "#/$defs/components"},
+    "hcs": {
+      "$ref": "#/$defs/section",
+      "if": {"properties": {"status": {"const": "ok"}}},
+      "then": {
+        "required": ["systems", "module", "start_hresult", "result_hresult"],
+        "properties": {"systems": {"type": "array", "items": {"type": "object", "properties": {
+          "Id": {"type": "string"}, "SystemType": {"type": "string"}, "State": {"type": "string"}, "Name": {"type": "string"}, "RuntimeId": {"type": "string"}, "RuntimeTemplateId": {"type": "string"}, "Owner": {"type": "string"}
+        }, "additionalProperties": false}}}
+      }
+    },
+    "consistency": {"$ref": "#/$defs/section", "required": ["scope"], "properties": {"scope": {"type": "string"}}}
+  },
+  "$defs": {
+    "uint32": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+    "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "section": {"type": "object", "required": ["status"], "properties": {"status": {"enum": ["ok", "error", "unavailable", "changed", "unknown"]}}},
+    "file": {
+      "$ref": "#/$defs/section", "required": ["path"], "properties": {"path": {"type": "string"}},
+      "if": {"properties": {"status": {"const": "ok"}}},
+      "then": {"required": ["sha256", "bytes", "file_version"], "properties": {"sha256": {"$ref": "#/$defs/sha256"}, "bytes": {"type": "integer", "minimum": 0, "maximum": 134217728}, "file_version": {"type": "string"}}}
+    },
+    "components": {
+      "$ref": "#/$defs/section",
+      "if": {"properties": {"status": {"const": "ok"}}},
+      "then": {"required": ["candidates"], "properties": {"candidates": {"type": "array", "maxItems": 128, "items": {
+        "type": "object", "required": ["component", "files"], "properties": {"component": {"type": "string"}, "files": {"type": "object", "additionalProperties": {"$ref": "#/$defs/file"}}}
+      }}, "winner": {
+        "$ref": "#/$defs/section",
+        "if": {"properties": {"status": {"const": "ok"}}},
+        "then": {"required": ["key", "versions", "source"], "properties": {"key": {"type": "string"}, "versions": {"type": "array", "items": {"type": "string"}}, "source": {"type": "string"}}}
+      }}}
+    }
+  }
+}

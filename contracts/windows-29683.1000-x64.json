@@ -1,0 +1,115 @@
+{
+  "kind": "dbi.contract-record",
+  "schema_version": 1,
+  "profile_id": "windows-29683.1000-professional-x64-ko-KR",
+  "updated_at": "2026-10-27",
+  "execution_supported": true,
+  "review_status": "Exact scope v2 normal CLI cold/warm, control, saved files, viewer lifecycle and owned runtime cleanup validated 2026-10-27; other product gates remain open",
+  "execution_scope": {
+    "version": 2,
+    "viewer_listener": true,
+    "automation_inputs_sha256": "799061ce056cf46f7b919897e50b7eb0fad856df140fef60f90f656574e1f914",
+    "host_execution_context": "administrator_high"
+  },
+  "build_contract": {
+    "status": "verified",
+    "scope": "Own layer from the pinned host recipe/servicing stack; generated automation assets, viewer contract 7",
+    "observed_caller": "High administrator builder and caller worker, observed SID1001 IL12288 with SeDebug enabled",
+    "call_sequence": [
+      "CmsServicingCreateLayer(client31,16-byte descriptor with null extended pointer)",
+      "InitializeContainerBaseImage",
+      "CmsServicingSetupViewOfLayer",
+      "containerworker package installation",
+      "CmsServicingAdjustLayer",
+      "inject generated automation assets",
+      "CmsServicingPersistLayer",
+      "CmsServicingWaitForPlatformReady"
+    ],
+    "failure_policy": "Strict ownership/worker intent; native nonzero and interruption retain an incomplete image, refuse the same cache and require reconciliation",
+    "automatic_layer_deletion": false,
+    "evidence": [
+      "research/raw/2026-10-27-p404-native-lifecycle/lab/build-v21/result.json",
+      "research/raw/2026-10-27-p506-current-build-failures/README.md",
+      "research/raw/2026-10-27-p506-current-build-failures/evidence/verified-case6-retry1.json",
+      "research/raw/2026-10-27-p506-current-build-failures/evidence/verified-case3.json",
+      "research/raw/2026-10-27-p506-current-build-failures/evidence/verified-case4.json",
+      "research/raw/2026-10-27-p506-high-caller/lab/highbuild2/verified-high-build-strict.json",
+      "research/raw/2026-10-27-p506-high-caller/lab/highbuild2/p506-highbuild-20261027-060612/cold2/build-result.json"
+    ],
+    "limits": [
+      "I-75 High success used recorded caller fallback; I-76 normal CLI separately validated explicit High caller selection, with no token borrowing/fallback",
+      "SeDebug-enabled context is reproduced; SeDebug necessity was not isolated",
+      "No automatic layer/template deletion or full rollback claim",
+      "Exact 29683.1000 profile and payload only"
+    ],
+    "context_policy": "Runtime requires IL12288, enabled administrator and elevation, no thread token; explicitly selects caller worker and enables/readbacks own process SeDebug for its lifetime. No token borrowing or fallback in normal workspace path. Scope/context participates in image cache key."
+  },
+  "boot_contract": {
+    "status": "verified",
+    "scope": "CmService creation of an independent owned VM/storage from the project's ready layer; client32/activity31000; retained CMS lifetime and exact returned IDs",
+    "uses_existing_sandbox": false,
+    "independent_boot_validated": true,
+    "evidence": [
+      "research/raw/2026-10-27-p404-native-lifecycle/README.md",
+      "research/raw/2026-10-27-p404-native-audit/README.md",
+      "research/raw/2026-10-27-p501-headless/README.md",
+      "research/raw/2026-10-27-p506-high-caller/evidence/verified-high-boot.json"
+    ],
+    "observed_caller": "High administrator with viewer-enabled three-service endpoint grants to its own SID"
+  },
+  "guest_session_contract": {
+    "status": "verified",
+    "scope": "SYSTEM/session1 WorkspaceAgent, hwnd+pid targeted capture/window messages, optional request-driven WindowsSandboxClient viewer and viewer-account logoff on close",
+    "viewer_listener_contract": 7,
+    "whole_desktop_input_supported": false,
+    "host_focus_required": false,
+    "evidence": [
+      "research/raw/2026-10-27-p404-native-lifecycle/README.md",
+      "research/raw/2026-10-27-p404-runtime-activation/README.md",
+      "research/raw/2026-10-27-p501-headless/README.md",
+      "research/raw/2026-10-27-p501-audit/README.md",
+      "research/raw/2026-10-27-p506-high-caller/evidence/high-boot-visual-review.md"
+    ],
+    "limits": [
+      "Normal-user guest login remains P4-05",
+      "One viewer user session at a time on this host; closing logs off only DbiViewer",
+      "Audit Registry64 must be absent or DWORD0; no accept-audit override"
+    ]
+  },
+  "evidence": [
+    "research/raw/2026-10-27-p506-scoped-contract/README.md",
+    "research/raw/2026-10-27-p506-current-build-failures/README.md",
+    "research/raw/2026-10-27-p506-high-caller/README.md",
+    "research/raw/2026-10-27-p506-normal-cli/README.md"
+  ],
+  "product_acceptance_pending": [
+    "L0 26200.9711 execution contract and other builds remain unverified",
+    "P3-06 safe owned image/template deletion",
+    "P4-05 normal-user guest login",
+    "P5-02 folder sharing and file exchange",
+    "P5-03 template/restart policy",
+    "P5-04 resource and AutomationReady measurement",
+    "P5-05 update handling"
+  ],
+  "activation_review": {
+    "evidence_manifest_sha256": "ff21fc01274a9fecc75ed3a7edd208732a96bb521a8b53aed6c003148c6dbbce",
+    "reviewer": "evidence-auditor",
+    "scope": "29683.1000 exact profile/payload/viewer=true/administrator_high/version2 only",
+    "not_a_product_completion": true
+  },
+  "normal_cli_acceptance": {
+    "observed_at": "2026-10-27",
+    "evidence": "research/raw/2026-10-27-p506-normal-cli/evidence/verified-normal-cli-v2.json",
+    "executed_dbictl_sha256": "993e47d1641ea6552bc4c0a5058c0e65abe22d9d698d6461cde8cb324e9dd4d2",
+    "initial_debug_disabled": true,
+    "cold_running_seconds": 413.062,
+    "warm_running_seconds": 9.762,
+    "timing_scope": "One nested L1 observation; not a device performance guarantee or AutomationReady benchmark",
+    "same_image_distinct_runtime": true,
+    "viewer_cycles": 3,
+    "actual_saved_files_verified": true,
+    "owned_runtime_cleanup_verified": true,
+    "image_and_template_retained": true,
+    "not_a_product_completion": true
+  }
+}

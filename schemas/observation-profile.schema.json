@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DBI observation profile v1; never an executable generation contract",
+  "type": "object",
+  "required": ["kind", "schema_version", "id", "os", "binaries", "recipe", "servicing_stack", "environment", "execution_contract"],
+  "properties": {
+    "kind": {"const": "dbi.observation-profile"}, "schema_version": {"const": 1},
+    "id": {"type": "string", "minLength": 1}, "execution_contract": {"const": "unverified"},
+    "os": {"type": "object", "required": ["build", "ubr", "architecture", "edition"], "properties": {
+      "build": {"$ref": "#/$defs/uint32"}, "ubr": {"$ref": "#/$defs/uint32"}, "architecture": {"enum": ["x64", "arm64", "x86"]}, "edition": {"type": "string"}
+    }},
+    "binaries": {"$ref": "#/$defs/pins"}, "recipe": {"$ref": "#/$defs/component"}, "servicing_stack": {"$ref": "#/$defs/component"},
+    "environment": {"type": "object", "required": ["packages_fingerprint", "installed_languages", "system_ui_language"], "properties": {
+      "packages_fingerprint": {"$ref": "#/$defs/sha256"},
+      "installed_languages": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+      "system_ui_language": {"$ref": "#/$defs/uint32"}
+    }},
+    "observed_at": {"type": "string", "format": "date-time"}, "evidence": {"type": "string"}, "selection_basis": {"type": "string"},
+    "generated": {"type": "object", "required": ["tool_version", "host_fingerprint"], "properties": {"tool_version": {"type": "string"}, "host_fingerprint": {"type": "string", "pattern": "^sha256:[a-f0-9]{64}$"}}}
+  },
+  "$defs": {
+    "uint32": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+    "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "pins": {"type": "object", "minProperties": 1, "additionalProperties": {"$ref": "#/$defs/sha256"}},
+    "component": {"type": "object", "required": ["component", "files"], "properties": {"component": {"type": "string"}, "files": {"$ref": "#/$defs/pins"}}}
+  }
+}

@@ -1,0 +1,5 @@
+# Keep every file byte-for-byte as committed: Windows PowerShell 5.1 scripts need their UTF-8 BOM and CRLF,
+# and some sources are CRLF while others are LF. No end-of-line conversion on checkout or commit.
+* -text
+
+*.png binary

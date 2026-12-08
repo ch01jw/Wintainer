@@ -1,0 +1,42 @@
+{
+  "kind": "dbi.contract-draft",
+  "schema_version": 1,
+  "profile_id": "windows-26200.9457-professional-x64-ko-KR",
+  "updated_at": "2026-09-24",
+  "execution_supported": false,
+  "build_contract": {
+    "status": "unverified",
+    "observed_recipe": "Professional.xml + Metadata.json + Adjustments.json",
+    "observed_sequence": ["Layer registration", "servicing silo/Wcifs view", "Windows structure and initial hives", "CBS host package install", "guest adjustments", "Sysprep and FirstBoot", "Snapshot and Zygote"],
+    "required_unresolved": ["callable top-level entry and ABI", "COM/RPC context", "structure sizes and ownership", "servicing transaction lifetime", "privilege and impersonation requirements", "commit and rollback sequence", "host update reference lifetime"],
+    "proposed_ownership": {"new_layer": "project builder operation", "servicing_transaction": "project builder operation", "published_image": "project image registry"},
+    "cleanup_status": "unverified; no state-changing calls implemented"
+  },
+  "boot_contract": {
+    "status": "unverified",
+    "required_unresolved": ["own Layer file view and silo preparation", "own writable storage and direct VM attachment", "composite boot/BCD and guest registry consistency", "complete HCS create configuration or validated minimal configuration", "first boot initialization completion", "guest session credentials and broker handoff"],
+    "existing_vm_template_reference": "observed; never an owned product resource",
+    "observed_os_share_options": {"ReadOnly": true, "ReparseBaseLayer": true, "NoDirectmap": true},
+    "independent_boot_validated": false
+  },
+  "guest_session_contract": {
+    "status": "unverified",
+    "proposed_components": ["guest login session", "persistent display/session worker", "guest capture/input agent", "optional host viewer"],
+    "required_experiments": ["viewer-free fresh frames", "guest-directed click/keyboard without host focus", "display reconnect and resolution change", "two simultaneous guests with independent state", "viewer close does not stop runtime or automation"],
+    "candidate_apis": {"transport": "Hyper-V sockets", "capture": "DXGI desktop duplication", "input": "SendInput in guest interactive session"},
+    "candidate_api_presence_is_guest_support": false
+  },
+  "implemented_query_contract": {
+    "status": "locally_validated",
+    "scope": "read-only enumeration and image-input planning",
+    "api_sequence": ["HcsCreateOperation", "HcsEnumerateComputeSystems", "HcsWaitForOperationResult", "CoTaskMemFree", "HcsCloseOperation"],
+    "timeout_ms": 15000,
+    "resource_creation": false
+  },
+  "evidence": [
+    "docs/windows-sandbox-creation-contract.md",
+    "research/raw/2026-09-23-wsb-dbi-215612/README.md",
+    "research/raw/2026-09-23-wsb-admin-225615/README.md",
+    "research/raw/2026-09-24-dbi-p1-212909/README.md"
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Successful authenticated workspace broker-context response",
+  "type": "object",
+  "required": ["ok", "result"],
+  "additionalProperties": false,
+  "properties": {
+    "ok": {"const": true},
+    "result": {
+      "type": "object",
+      "required": ["pid", "in_job", "user_sid", "integrity_rid", "binary_sha256"],
+      "additionalProperties": false,
+      "properties": {
+        "pid": {"type": "integer", "minimum": 1},
+        "in_job": {"type": "boolean"},
+        "user_sid": {"type": "string", "pattern": "^S-1-"},
+        "integrity_rid": {"type": "integer", "minimum": 0},
+        "binary_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+      }
+    }
+  }
+}

@@ -1,0 +1,180 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "dbictl profile refresh result v1; never replaces an existing profile",
+  "type": "object",
+  "required": [
+    "kind",
+    "schema_version",
+    "tool_version",
+    "created_at",
+    "source",
+    "status",
+    "path",
+    "matched_profile_id",
+    "differences",
+    "selection_rule_differs",
+    "profile"
+  ],
+  "properties": {
+    "kind": {
+      "const": "dbi.profile-refresh"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "tool_version": {
+      "type": "string"
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "source": {
+      "enum": [
+        "live_inspection",
+        "offline_snapshot"
+      ]
+    },
+    "status": {
+      "enum": [
+        "created",
+        "current",
+        "drifted"
+      ]
+    },
+    "path": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "matched_profile_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "differences": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "os",
+          "binaries",
+          "recipe",
+          "servicing_stack",
+          "environment"
+        ]
+      }
+    },
+    "profile": {
+      "type": "object",
+      "required": [
+        "kind",
+        "schema_version",
+        "id",
+        "os",
+        "binaries",
+        "recipe",
+        "servicing_stack",
+        "environment",
+        "execution_contract"
+      ],
+      "properties": {
+        "kind": {
+          "const": "dbi.observation-profile"
+        },
+        "execution_contract": {
+          "const": "unverified"
+        }
+      },
+      "description": "Full shape is checked against observation-profile.schema.json"
+    },
+    "selection_rule_differs": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "array",
+          "items": {
+            "enum": [
+              "recipe",
+              "servicing_stack"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "created"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "matched_profile_id": {
+            "type": "null"
+          },
+          "differences": {
+            "maxItems": 0
+          },
+          "selection_rule_differs": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "drifted"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "path": {
+            "type": "null"
+          },
+          "matched_profile_id": {
+            "type": "string"
+          },
+          "differences": {
+            "minItems": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "current"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "path": {
+            "type": "null"
+          },
+          "matched_profile_id": {
+            "type": "string"
+          },
+          "differences": {
+            "maxItems": 0
+          }
+        }
+      }
+    }
+  ]
+}

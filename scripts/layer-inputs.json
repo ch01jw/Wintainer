@@ -1,0 +1,10 @@
+{
+  "kind": "wintainer.layer-inputs-pin",
+  "schema_version": 1,
+  "dbiboot_sha256": "9bf2c3a77e70608d0ae51441ab8ae205e455546657a198a8716e6f9a116405c4",
+  "pinned_at": "2026-11-05",
+  "msvc": "14.44.35207",
+  "decision": "D-20261105-02",
+  "previous": { "dbiboot_sha256": "2eb16bbff627df969224e2ef89499319f3a9a20ec6cbbd39b9168df6437248eb", "pinned_at": "2026-11-03", "decision": "D-20261103-01" },
+  "why": "DbiBoot.exe is the only product file inside the layer (the layer key also hashes five host sysprep/PBR action files, which follow the Windows build, and the setup text compiled into dbictl). Another DbiBoot gives every PC a new layer on its next start, so package-wintainer.ps1 refuses a DbiBoot that differs from this value. Changed on 2026-11-05 (D-20261105-02, user: fix it): the old DbiBoot embedded absolute header paths from debug assertions, so a checkout in another folder built another DbiBoot. DbiBoot now builds with the release CRT, no assertions, no debug information and deterministic objects with the checkout mapped to one name (CMakeLists.txt); two checkout folders gave this same value with Build Tools MSVC 14.44.35207. A compiler update still changes it. Change it only on purpose, with the reason, when a new layer for every PC is intended."
+}

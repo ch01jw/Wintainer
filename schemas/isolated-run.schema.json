@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sdev/dbi/isolated-run.schema.json",
+  "title": "DBI isolated-run contract",
+  "description": "CLI+JSON contract for running an untrusted command inside a disposable, no-network DBI sandbox and recovering only declared output files. The isolation boundary is the disposable no-network VM itself: the host is read-only, inputs are mounted read-only, the container is destroyed after the run, and only outputs listed in the request are returned. In-container execution runs at full permission by design (maximizes app startup/compatibility stability); in-container privilege-dropping is an optional, non-required knob. The request is given on stdin or via --request FILE; the response is written to stdout.",
+  "type": "object",
+  "oneOf": [
+    { "$ref": "#/$defs/request" },
+    { "$ref": "#/$defs/response" }
+  ],
+  "$defs": {
+    "request": {
+      "type": "object",
+      "required": ["version", "command"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "const": 1 },
+        "task_id": { "type": "string", "maxLength": 128, "description": "Caller-supplied id echoed back in the response." },
+        "command": {
+          "description": "Argv of the untrusted program to run inside the sandbox. argv[0] is resolved against the sandbox PATH or is an absolute in-sandbox path (e.g. a staged input marked executable).",
+          "type": "array",
+          "items": { "type": "string" },
+          "minItems": 1
+        },
+        "workdir": { "type": "string", "description": "Working directory inside the sandbox. Default: the run scratch dir." },
+        "inputs": {
+          "description": "Files copied from the host into the sandbox before the run, mounted read-only to the run user. Host paths are read, never written.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["host", "as"],
+            "additionalProperties": false,
+            "properties": {
+              "host": { "type": "string", "description": "Absolute host path to read." },
+              "as": { "type": "string", "description": "Relative destination path inside the sandbox input dir." },
+              "executable": { "type": "boolean", "default": false, "description": "Allow this staged file to be executed (otherwise inputs are data-only)." },
+              "extract": { "type": "boolean", "default": false, "description": "Treat this input as a portable-tool archive (zip): after staging it is unpacked into a writable app dir, and its contents appear under C:/Windows/Temp/ir/app/<archive-internal-path>. Use to stage a portable GUI editor; the untrusted data file it opens stays a separate, read-only input in ir/in. command[0] then points at the extracted exe." }
+            }
+          },
+          "default": []
+        },
+        "outputs": {
+          "description": "Sandbox-relative paths to recover to the host after the run. Nothing else leaves the sandbox.",
+          "type": "array",
+          "items": { "type": "string" },
+          "default": []
+        },
+        "timeout_sec": { "type": "integer", "minimum": 1, "maximum": 3600, "default": 120 },
+        "network": { "type": "boolean", "default": false, "description": "false (default) = no NIC. true attaches mirrored NAT; use only for inputs that must be fetched in-sandbox." },
+        "privilege": { "enum": ["full", "standard", "low"], "default": "full", "description": "In-container run privilege. full (default) = run at the container's native context (maximizes app compatibility/startup stability); the security boundary is the disposable no-network VM, not in-container privilege. standard = normal user, low = low-integrity user: both optional defense-in-depth, not required, and deprioritized by design decision 2026-10-14 (user: full-permission execution stability is the goal; the VM is the quarantine)." },
+        "gui": { "type": "boolean", "default": false, "description": "false = headless exec. true = render the program in a captured session (session-2 inject) so an agent/user can view and drive it; outputs are recovered the same way." },
+        "memory_mb": { "type": "integer", "minimum": 512, "maximum": 16384, "default": 2048 },
+        "stdout_tail_bytes": { "type": "integer", "minimum": 0, "maximum": 1048576, "default": 8192 }
+      }
+    },
+    "response": {
+      "type": "object",
+      "required": ["version", "status"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "const": 1 },
+        "task_id": { "type": "string" },
+        "status": {
+          "enum": ["ok", "timeout", "launch_error", "sandbox_error", "invalid_request"],
+          "description": "ok = command ran to completion (any exit_code). timeout = killed at timeout_sec. launch_error = command could not start. sandbox_error = container create/stage/recover failed."
+        },
+        "exit_code": { "type": "integer", "description": "Process exit code when status=ok." },
+        "duration_ms": { "type": "integer", "minimum": 0 },
+        "container_id": { "type": "string", "description": "HCS id of the disposable sandbox, for audit." },
+        "destroyed": { "type": "boolean", "description": "Whether the sandbox was torn down (should always be true)." },
+        "outputs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["path", "recovered"],
+            "additionalProperties": false,
+            "properties": {
+              "path": { "type": "string", "description": "Requested sandbox-relative output path." },
+              "recovered": { "type": "boolean" },
+              "host": { "type": "string", "description": "Host path the file was written to (when recovered)." },
+              "bytes": { "type": "integer", "minimum": 0 },
+              "sha256": { "type": "string" }
+            }
+          }
+        },
+        "stdout_tail": { "type": "string" },
+        "stderr_tail": { "type": "string" },
+        "error": { "type": "string", "description": "Human-readable detail when status is an error." }
+      }
+    }
+  }
+}

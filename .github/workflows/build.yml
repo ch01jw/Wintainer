@@ -1,0 +1,27 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # Build and the host-independent tests only. Tests that start a real broker, VM or HCS call need a
+    # Windows Sandbox-capable machine and run locally (docs/development.md).
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build
+        shell: powershell
+        run: .\scripts\build-dbi.ps1 -SkipTests
+
+      - name: Offline tests
+        shell: powershell
+        run: |
+          ctest --preset windows-x64-debug -R "invariants|secret_filter|_policy|_validation|_rules|_families|overview_model|lifetime_failures|provenance|roundtrip|network_and_mounts|offline-tests|exec_and_copy|explicit_mode|rejects_interactive_mode"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

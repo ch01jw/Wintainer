@@ -1,0 +1,33 @@
+// HeadlessRpc client IDL for termsrv {1f260487} opnum 11 (RpcCreateHeadlessFullSession). Param layout decoded from
+// the server's own ProcFormatString (termsrv 29683.1000 MIDL_SERVER_INFO @0x1800DEBC0, proc 11 @0x18010B4D2) so the
+// generated NDR matches byte-for-byte (prior IDL used unsigned long -> FC_ULONG where the server has FC_LONG ->
+// RPC_X_BAD_STUB_DATA 1783). First param is an explicit handle_t binding handle; both pointers are unique; the three
+// trailing ints and cbCredential are SIGNED long; one [out] long* plus a long return. Opnums 0-10 are placeholders.
+[
+    uuid(1f260487-ba29-4f13-928a-bbd29761b083),
+    version(1.0),
+    pointer_default(unique)
+]
+interface RCMPrivate
+{
+    void Opnum00(handle_t h);
+    void Opnum01(handle_t h);
+    void Opnum02(handle_t h);
+    void Opnum03(handle_t h);
+    void Opnum04(handle_t h);
+    void Opnum05(handle_t h);
+    void Opnum06(handle_t h);
+    void Opnum07(handle_t h);
+    void Opnum08(handle_t h);
+    void Opnum09(handle_t h);
+    void Opnum10(handle_t h);
+    long CreateHeadlessFullSession(
+        [in]  handle_t                              hBinding,
+        [in]  long                                  cbCredential,
+        [in, unique, size_is(cbCredential)] byte*   pCredential,
+        [in, unique, string]       wchar_t*         pszInitialProgram,
+        [in]  long                                  arg4,
+        [in]  long                                  arg5,
+        [in]  long                                  arg6,
+        [out] long*                                 pResult);   // opnum 11
+}

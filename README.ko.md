@@ -112,16 +112,6 @@ VM 안의 작은 에이전트가 Hyper-V socket으로 호스트와 통신합니�
 
 외부 보안 감사는 받지 않았습니다. 경계와 호스트에 남는 것은 [보안 모델](docs/security-model.md)에 적었습니다. 취약점은 공개 이슈로 올리지 말고 [SECURITY.ko.md](SECURITY.ko.md)에 적힌 방법으로 알려 주세요.
 
-## 한계
-
-- Windows Sandbox 플랫폼의 비공개 인터페이스(CmService)를 쓰기 때문에 Windows 업데이트로 동작이 달라질 수 있습니다. 지금까지 PC 한 대와 그 PC 안의 중첩 VM에서 시험했고, Windows 11 빌드는 26200.9711과 26300.9974였습니다. Windows 빌드가 바뀌면 Wintainer는 PC를 다시 확인한 뒤에 VM을 켭니다.
-- Wintainer 이미지가 있는 동안 Windows 누적 업데이트가 오류 0x8000ffff로 실패할 수 있습니다. PC에 컨테이너 레이어가 둘 이상이면 Windows가 설치를 포기하기 때문입니다. `wintainer yield -Execute`로 이미지를 지우면 업데이트가 설치되고, 다음 `run`이 이미지를 다시 준비합니다. 첫 `run` 뒤에 이 일을 알아서 해도 되는지 한 번 묻습니다. [누적 업데이트와 레이어](docs/platform-support.md#누적-업데이트와-레이어)를 보세요.
-- 시작 메뉴와 작업 표시줄이 있는 바탕화면은 한 번에 VM 하나만 가질 수 있습니다. 나머지 VM은 프로그램 창만 보여 줍니다.
-- VM 안에는 앱이 없습니다. 메모장도 없습니다. 이 PC의 프로그램 폴더를 붙이거나 VM 안에서 설치해야 합니다.
-- GPU가 없습니다. 게임과 3D 프로그램은 대상이 아닙니다.
-- VM의 Windows는 항상 호스트와 같은 버전입니다.
-- 명령 하나에 1~5초가 걸려서 빠르게 이어지는 입력에는 맞지 않습니다.
-
 ## 소스에서 빌드하기
 
 아직 받아 쓸 수 있는 릴리스가 없어서 직접 빌드해야 합니다. Visual Studio 2022 또는 Build Tools의 "C++를 사용한 데스크톱 개발" 워크로드가 필요합니다.
@@ -136,6 +126,16 @@ cd Wintainer
 그다음 묶음 폴더에서 관리자 PowerShell로 `.\wintainer`를 실행합니다. PC는 Windows 11 Pro 또는 Enterprise이고 Windows Sandbox 기능이 켜져 있어야 합니다. 처음 하는 `run`은 Wintainer가 기본 레이어를 준비하느라 10분 넘게 걸립니다. 단계별 설명은 [시작하기](docs/getting-started.md)에 있습니다.
 
 `DbiBoot.exe`가 고정해 둔 해시와 다르면 묶음 스크립트가 멈추는데, 대개 MSVC 버전이 달라서 그렇습니다. Wintainer를 한 번도 실행한 적 없는 PC라면 `-NewLayer`를 붙여 계속하면 됩니다. 이유는 [개발](docs/development.md#레이어-입력-고정)에 있습니다.
+
+## 한계
+
+- Windows Sandbox 플랫폼의 비공개 인터페이스(CmService)를 쓰기 때문에 Windows 업데이트로 동작이 달라질 수 있습니다. 지금까지 PC 한 대와 그 PC 안의 중첩 VM에서 시험했고, Windows 11 빌드는 26200.9711과 26300.9974였습니다. Windows 빌드가 바뀌면 Wintainer는 PC를 다시 확인한 뒤에 VM을 켭니다.
+- Wintainer 이미지가 있는 동안 Windows 누적 업데이트가 오류 0x8000ffff로 실패할 수 있습니다. PC에 컨테이너 레이어가 둘 이상이면 Windows가 설치를 포기하기 때문입니다. `wintainer yield -Execute`로 이미지를 지우면 업데이트가 설치되고, 다음 `run`이 이미지를 다시 준비합니다. 첫 `run` 뒤에 이 일을 알아서 해도 되는지 한 번 묻습니다. [누적 업데이트와 레이어](docs/platform-support.md#누적-업데이트와-레이어)를 보세요.
+- 시작 메뉴와 작업 표시줄이 있는 바탕화면은 한 번에 VM 하나만 가질 수 있습니다. 나머지 VM은 프로그램 창만 보여 줍니다.
+- VM 안에는 앱이 없습니다. 메모장도 없습니다. 이 PC의 프로그램 폴더를 붙이거나 VM 안에서 설치해야 합니다.
+- GPU가 없습니다. 게임과 3D 프로그램은 대상이 아닙니다.
+- VM의 Windows는 항상 호스트와 같은 버전입니다.
+- 명령 하나에 1~5초가 걸려서 빠르게 이어지는 입력에는 맞지 않습니다.
 
 ## 문서
 

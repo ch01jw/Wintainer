@@ -112,16 +112,6 @@ Programs run only inside a VM that Hyper-V isolates. By default the VM has no ne
 
 Wintainer has had no external security audit. The [security model](docs/en/security-model.md) describes the boundaries and what stays on the host. Please report vulnerabilities the way [SECURITY.md](SECURITY.md) describes, not in a public issue.
 
-## Limitations
-
-- Wintainer uses undocumented interfaces of the Windows Sandbox platform (CmService), and a Windows update can change them. So far it has been tested on one PC and a nested VM on that PC, with Windows 11 builds 26200.9711 and 26300.9974. When the Windows build changes, Wintainer checks the PC again before it starts another VM.
-- While the Wintainer image exists, a Windows cumulative update can fail with error 0x8000ffff, because Windows gives up when the PC holds more than one container layer. `wintainer yield -Execute` removes the image so that the update installs, and the next `run` prepares it again. After the first `run`, Wintainer asks once whether it may do this by itself. See [Platform support](docs/platform-support.md) (Korean).
-- Only one VM at a time can have the full desktop with the Start menu and taskbar. The other VMs show program windows.
-- A VM has no apps, not even Notepad. Mount a program folder of the PC, or install inside the VM.
-- There is no GPU. Games and 3D programs are out of scope.
-- The Windows in the VM is always the same version as the host.
-- A command takes 1 to 5 seconds, which is too slow for fast, continuous input.
-
 ## Building from source
 
 There is no release to download yet, so you build Wintainer yourself. You need Visual Studio 2022 or Build Tools with the "Desktop development with C++" workload.
@@ -136,6 +126,16 @@ cd Wintainer
 Then run `.\wintainer` from the package folder, in an administrator PowerShell. The PC needs Windows 11 Pro or Enterprise with the Windows Sandbox feature turned on. The first `run` takes 10 minutes or more, because Wintainer prepares its base layer. [Getting started](docs/en/getting-started.md) has every step.
 
 The package script stops when `DbiBoot.exe` does not match the pinned hash, usually because the MSVC version is different. On a PC that has never run Wintainer, pass `-NewLayer` to go on. [Development](docs/development.md) (Korean) explains why.
+
+## Limitations
+
+- Wintainer uses undocumented interfaces of the Windows Sandbox platform (CmService), and a Windows update can change them. So far it has been tested on one PC and a nested VM on that PC, with Windows 11 builds 26200.9711 and 26300.9974. When the Windows build changes, Wintainer checks the PC again before it starts another VM.
+- While the Wintainer image exists, a Windows cumulative update can fail with error 0x8000ffff, because Windows gives up when the PC holds more than one container layer. `wintainer yield -Execute` removes the image so that the update installs, and the next `run` prepares it again. After the first `run`, Wintainer asks once whether it may do this by itself. See [Platform support](docs/platform-support.md) (Korean).
+- Only one VM at a time can have the full desktop with the Start menu and taskbar. The other VMs show program windows.
+- A VM has no apps, not even Notepad. Mount a program folder of the PC, or install inside the VM.
+- There is no GPU. Games and 3D programs are out of scope.
+- The Windows in the VM is always the same version as the host.
+- A command takes 1 to 5 seconds, which is too slow for fast, continuous input.
 
 ## Documentation
 

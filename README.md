@@ -100,7 +100,7 @@ Before you register it:
 
 ## How it works
 
-Windows Sandbox does not carry a second copy of Windows. It builds a thin layer that points at the system files of the host (a dynamic base image) and boots a VM from that. Wintainer uses the same Windows components to build one such layer per Windows build, and then starts as many VMs on it as you ask for. The VMs share the layer read-only. Each one keeps what it writes on a disk of its own, and `stop` deletes that disk.
+Windows Sandbox does not carry a second copy of Windows. It builds a thin layer that points at the system files of the host (a dynamic base image, or DBI — the name you see in Wintainer's own scripts, such as `build-dbi.ps1`) and boots a VM from that. Wintainer uses the same Windows components to build one such layer per Windows build, and then starts as many VMs on it as you ask for. The VMs share the layer read-only. Each one keeps what it writes on a disk of its own, and `stop` deletes that disk.
 
 A small agent inside each VM talks to the host over a Hyper-V socket, so screenshots, input, `exec` and `cp` work even when the VM has no network. On the host, `wintainer` and the MCP server go through a broker process, which talks to the Windows Sandbox platform and to the agents.
 
@@ -130,7 +130,7 @@ The package script stops when `DbiBoot.exe` does not match the pinned hash, usua
 ## Limitations
 
 - Wintainer uses undocumented interfaces of the Windows Sandbox platform (CmService), and a Windows update can change them. So far it has been tested on one PC and a nested VM on that PC, with Windows 11 builds 26200.9711 and 26300.9974. When the Windows build changes, Wintainer checks the PC again before it starts another VM.
-- While the Wintainer image exists, a Windows cumulative update can fail with error 0x8000ffff, because Windows gives up when the PC holds more than one container layer. `wintainer yield -Execute` removes the image so that the update installs, and the next `run` prepares it again. After the first `run`, Wintainer asks once whether it may do this by itself. See [Platform support](docs/platform-support.md) (Korean).
+- While the Wintainer image exists, a Windows cumulative update can fail with error 0x8000ffff, because Windows gives up when the PC holds more than one container layer. `wintainer yield -Execute` removes the image so that the update installs, and the next `run` prepares it again. After the first `run`, Wintainer asks once whether it may do this by itself. See [Platform support](docs/en/platform-support.md).
 - Only one VM at a time can have the full desktop with the Start menu and taskbar. The other VMs show program windows.
 - A VM has no apps, not even Notepad. Mount a program folder of the PC, or install inside the VM.
 - There is no GPU. Games and 3D programs are out of scope.
@@ -144,9 +144,10 @@ The package script stops when `DbiBoot.exe` does not match the pinned hash, usua
 - [Commands](docs/en/cli.md)
 - [Connecting AI tools (MCP)](docs/en/mcp.md)
 - [Security model](docs/en/security-model.md)
+- [Platform support](docs/en/platform-support.md): Windows updates, trial builds, and the dependence on private interfaces
 - [Troubleshooting](docs/en/troubleshooting.md)
 
-In Korean only for now: [Platform support](docs/platform-support.md), [Architecture](docs/architecture.md), [Development](docs/development.md) and the [Changelog](CHANGELOG.md).
+In Korean only for now: [Architecture](docs/architecture.md), [Development](docs/development.md) and the [Changelog](CHANGELOG.md).
 
 ## Contributing
 

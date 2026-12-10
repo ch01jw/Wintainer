@@ -1,3 +1,5 @@
+[English](en/platform-support.md) | 한국어
+
 # 플랫폼 지원
 
 ## 확인한 환경

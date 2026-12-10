@@ -100,7 +100,7 @@ claude mcp add wintainer '--' powershell.exe -NoProfile -ExecutionPolicy Bypass 
 
 ## 동작 방식
 
-Windows Sandbox는 Windows를 한 벌 더 들고 다니지 않습니다. 호스트의 시스템 파일을 가리키는 얇은 레이어(dynamic base image)를 만들고 거기서 VM을 부팅합니다. Wintainer는 같은 Windows 구성요소를 써서 Windows 빌드마다 그런 레이어를 하나 만들고, 그 위에 VM을 필요한 만큼 켭니다. VM들은 레이어를 읽기 전용으로 같이 씁니다. 각자 쓴 내용은 자기 디스크에 쌓이고, `stop`하면 그 디스크를 지웁니다.
+Windows Sandbox는 Windows를 한 벌 더 들고 다니지 않습니다. 호스트의 시스템 파일을 가리키는 얇은 레이어(dynamic base image, 줄여서 DBI — Wintainer 스크립트 이름의 `build-dbi.ps1` 등이 이 뜻입니다)를 만들고 거기서 VM을 부팅합니다. Wintainer는 같은 Windows 구성요소를 써서 Windows 빌드마다 그런 레이어를 하나 만들고, 그 위에 VM을 필요한 만큼 켭니다. VM들은 레이어를 읽기 전용으로 같이 씁니다. 각자 쓴 내용은 자기 디스크에 쌓이고, `stop`하면 그 디스크를 지웁니다.
 
 VM 안의 작은 에이전트가 Hyper-V socket으로 호스트와 통신합니다. 그래서 VM에 네트워크가 없어도 스크린샷, 입력, `exec`, `cp`가 됩니다. 호스트에서는 `wintainer`와 MCP 서버가 broker 프로세스를 거치고, broker가 Windows Sandbox 플랫폼과 VM 안의 에이전트를 상대합니다.
 

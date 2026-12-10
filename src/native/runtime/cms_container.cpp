@@ -1,12 +1,16 @@
 #include "runtime/cms_container.hpp"
 #include "runtime/cms_lifetime.hpp"
+#include "runtime/hcs_runtime.hpp"
 #include "../../shared/hvbeacon_service.hpp"
 #include "../../shared/view_protocol.hpp"
 #include "../../shared/egress_policy.hpp"
 
 #include <objbase.h>
 
+#include <algorithm>
+#include <cctype>
 #include <cstddef>
+#include <memory>
 #include <cstring>
 
 namespace dbi::runtime {
@@ -237,7 +241,13 @@ Json managed_container(const std::string& layer_id, int client_id, unsigned long
                        const std::wstring& name, const CmsLifetime& lifetime,
                        const std::function<void(const Json&)>& events,
                        const std::vector<std::wstring>& rdp_access_sids, bool egress_service,
-                       const std::wstring& kernel_debug_pipe) {
+                       const std::wstring& kernel_debug_pipe, const CmsStorageChoice& storage_choice) {
+    const bool reopen_storage = !storage_choice.reopen_id.empty();
+    if ((storage_choice.keep || reopen_storage) && !kernel_debug_pipe.empty())
+        throw Error("invalid_arguments", "A kept VM cannot be started with kernel debugging");
+    GUID reopen{};
+    if (reopen_storage && FAILED(CLSIDFromString((L"{" + wide(storage_choice.reopen_id) + L"}").c_str(), &reopen)))
+        throw Error("invalid_arguments", "The storage to start on is not a GUID");
     if (egress_service && rdp_access_sids.empty())
         throw Error("invalid_arguments", "The egress relay is listed only in the viewer workspace's service table");
     if (!kernel_debug_pipe.empty() && !valid_kernel_debug_pipe(kernel_debug_pipe))
@@ -261,6 +271,9 @@ Json managed_container(const std::string& layer_id, int client_id, unsigned long
     if (!create_s || !id_s || !create_c || !notifications || !create_a || !start_a || !started_c ||
         !term_c || !close_a || !close_c || !delete_s || !close_s)
         throw Error("lifecycle_exports_missing", "The complete owned lifecycle API is required before creating resources");
+    const auto open_s = reopen_storage ? reinterpret_cast<PfnOpenStorage>(GetProcAddress(module, "CmsOpenStorage")) : nullptr;
+    if (reopen_storage && !open_s)
+        throw Error("lifecycle_exports_missing", "This Windows build cannot open an existing storage");
     const auto set_debug = kernel_debug_pipe.empty() ? nullptr
         : reinterpret_cast<PfnSetDebugConfiguration>(GetProcAddress(module, "CmsInternalSetDebugConfiguration"));
     if (!kernel_debug_pipe.empty() && !set_debug)
@@ -320,7 +333,49 @@ Json managed_container(const std::string& layer_id, int client_id, unsigned long
         }
     }
     CmsCalls api;
-    api.create_storage = [&](void** out) { return seh_call([&] { return create_s(client_id, &storage, out); }); };
+    // A kept VM's later start opens its storage by id; the lifetime then never deletes it (reopened_storage).
+    api.create_storage = [&](void** out) {
+        return seh_call([&] { return reopen_storage ? open_s(&reopen, client_id, out) : create_s(client_id, &storage, out); });
+    };
+    api.keep_storage = storage_choice.keep;
+    api.reopened_storage = reopen_storage;
+    // Whether the platform still lists this VM (a shutdown from inside the guest, cms_lifetime.hpp). Without
+    // the compute API nothing is asked and the lifetime behaves as before.
+    std::unique_ptr<Hcs> hcs;
+    try { hcs = std::make_unique<Hcs>(); } catch (const std::exception&) {}
+    const auto listed_id = [](std::string value) {
+        if (value.size() == 38 && value.front() == '{' && value.back() == '}') value = value.substr(1, 36);
+        std::transform(value.begin(), value.end(), value.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return value;
+    };
+    const auto own_listed_id = listed_id(guid_to_utf8(container));
+    // An answer that told nothing about the VM: the lifetime counts them (vm_listing_unknown). The code of the
+    // last such answer that came with one is kept here and goes into the result next to that count (a query that
+    // threw has none, so the code can be an earlier answer's, or missing). E_UNEXPECTED there also stands for a
+    // list this could not read (not an array, or an entry without an id), not only for the platform's own answer.
+    long listing_unknown = 0;
+    const auto unknown = [&](long hr) { listing_unknown = hr; return -1; };
+    if (hcs)
+        api.vm_listed = [&]() -> int {
+            Json systems;
+            if (const auto listed = hcs->enumerate(systems, 5000); FAILED(listed) || !systems.is_array())
+                return unknown(FAILED(listed) ? listed : E_UNEXPECTED);
+            bool present = false;
+            for (const auto& system : systems) {
+                if (!system.is_object() || !system.contains("Id") || !system["Id"].is_string() ||
+                    system["Id"].get_ref<const std::string&>().empty()) return unknown(E_UNEXPECTED);
+                if (listed_id(system["Id"].get<std::string>()) == own_listed_id) present = true;
+            }
+            if (present) return 1;
+            // Not in the list: "gone" only when the platform also does not know the VM by its id (the way a
+            // reconcile decides it, workspace_reconcile.cpp). Any other answer is "unknown".
+            ComputeSystem system;
+            Json detail = Json::object();
+            const auto opened = hcs->open_existing(own_listed_id, system, detail);
+            if (opened >= 0) return 1;
+            return opened == kHcsSystemNotFound ? 0 : unknown(opened);
+        };
     api.storage_id = [&](void* handle) {
         GUID id{};
         const auto hr = seh_call([&] { return id_s(handle, &id); });
@@ -358,6 +413,8 @@ Json managed_container(const std::string& layer_id, int client_id, unsigned long
         };
     }
     auto result = run_cms_lifetime(api, lifetime, guid_to_utf8(container), layer_id, events);
+    if (result.contains("vm_listing_unknown") && listing_unknown)
+        result["vm_listing_unknown_hresult"] = hex_code(static_cast<unsigned long>(listing_unknown));
     if (set_debug) result["kernel_debug_pipe"] = "\\\\.\\pipe\\" + utf8(kernel_debug_pipe);
     result["client_id"] = client_id;
     result["activity_id"] = kCmsActivityManagedWindowsVMDefault;
@@ -378,13 +435,15 @@ Json probe_cms_create_container(const std::string& layer_id, int client_id,
                                 bool restore, const std::string& deployment_guid, bool mirror_networks,
                                 const std::function<void(const Json&)>& on_status,
                                 const CmsLifetime* lifetime, bool egress_service,
-                                const std::wstring& kernel_debug_pipe) {
+                                const std::wstring& kernel_debug_pipe, const CmsStorageChoice& storage_choice) {
     if (lifetime) {
         if (keep || !start_activity || !on_status || restore || mirror_networks)
             throw Error("invalid_arguments", "Managed lifetime uses owned cold start, isolated network and explicit cancellation");
         return managed_container(layer_id, client_id, memory_mb, friendly_name, *lifetime, on_status, rdp_access_sids,
-                                 egress_service, kernel_debug_pipe);
+                                 egress_service, kernel_debug_pipe, storage_choice);
     }
+    if (storage_choice.keep || !storage_choice.reopen_id.empty())
+        throw Error("invalid_arguments", "A kept VM belongs to managed workspaces only");
     if (egress_service) throw Error("invalid_arguments", "The egress relay belongs to managed workspaces only");
     if (!kernel_debug_pipe.empty()) throw Error("invalid_arguments", "Kernel debugging belongs to managed workspaces only");
     const uint64_t hold_iters = (static_cast<uint64_t>(hold_seconds) * 1000u) / 1500u + 1;

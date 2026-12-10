@@ -40,7 +40,11 @@ public:
             // retries the disable): deleting it would leave the host-wide timeout overrides behind with
             // nothing left to turn them off.
             const bool debug_off = !debug_requested || (debug_off_attempts > 0 && SUCCEEDED(debug_off_hr));
-            if (deletable && debug_off)
+            // A kept VM's storage stays: one that was there before this run always, one this run created once
+            // its VM has run. Nothing is decided for a VM that may still run (not deletable): clean() is false
+            // then, as before.
+            kept = api.reopened_storage || (api.keep_storage && ever_running);
+            if (deletable && debug_off && !kept)
                 delete_hr = safely([&] { return api.delete_storage(storage); });
             storage_hr = safely([&] { return api.close_storage(&storage); });
         }
@@ -48,13 +52,14 @@ public:
     bool clean() const {
         return (!container_maybe_created || SUCCEEDED(terminate_hr)) &&
                SUCCEEDED(activity_hr) && SUCCEEDED(container_hr) &&
-               (!storage_created || SUCCEEDED(delete_hr)) && SUCCEEDED(storage_hr);
+               (!storage_created || kept || SUCCEEDED(delete_hr)) && SUCCEEDED(storage_hr);
     }
     CmsCalls& api;
     void* storage = nullptr;
     void* container = nullptr;
     void* activity = nullptr;
     bool container_maybe_created = false, storage_created = false, finished = false, debug_requested = false;
+    bool ever_running = false, kept = false;
     long terminate_hr = E_FAIL, activity_hr = S_OK, container_hr = S_OK, delete_hr = E_FAIL, storage_hr = S_OK;
     long debug_off_hr = E_FAIL;
     unsigned debug_off_attempts = 0;
@@ -83,7 +88,10 @@ Json run_cms_lifetime(CmsCalls& api, const CmsLifetime& lifetime,
         if (!resources.storage) throw Error("storage_handle_missing", "Service returned no storage handle");
         const auto storage_id = api.storage_id(resources.storage);
         result["storage_id"] = storage_id;
-        events({{"phase", "storage_created"}, {"storage_id", storage_id}, {"layer_id", layer_id}});
+        // The container's id goes with the storage's: it is on record before the VM is asked for, so a record
+        // without one never had a VM (the reconcile of a start that was cut off relies on that).
+        events({{"phase", "storage_created"}, {"storage_id", storage_id}, {"layer_id", layer_id},
+                {"container_id", container_id}});
         check_start();
         if (api.enable_debug) {
             // Marked before the call: a failed enable may still have left a partial configuration,
@@ -109,7 +117,10 @@ Json run_cms_lifetime(CmsCalls& api, const CmsLifetime& lifetime,
             events({{"phase", phase}, {"container_id", container_id}, {"layer_id", layer_id}});
         };
         emit("created");
-        bool ever_running = false;
+        bool& ever_running = resources.ever_running;
+        unsigned since_listed = 0, gone_answers = 0;
+        ULONGLONG gone_since = 0;
+        bool listed_once = false;
         for (;;) {
             if (lifetime.stop.stop_requested()) break;
             if (!ever_running) check_start();
@@ -124,6 +135,29 @@ Json run_cms_lifetime(CmsCalls& api, const CmsLifetime& lifetime,
                 ever_running = true;
                 result["container_started"] = true;
             } else if (ever_running) throw Error("guest_stopped", "Guest stopped while its activity was held");
+            // A shutdown from inside the guest: the service still says "started", the platform no longer lists
+            // the VM. Only an unbroken run of "not listed" counts; an unknown answer starts the count again.
+            if (ever_running && api.vm_listed && ++since_listed >= CmsCalls::kListedEvery) {
+                since_listed = 0;
+                int listed = -1;
+                try { listed = api.vm_listed(); } catch (...) { listed = -1; }
+                // Counted: a platform that keeps answering this way hides a guest's shutdown, and the result says so.
+                if (listed != 0 && listed != 1) result["vm_listing_unknown"] = result.value("vm_listing_unknown", 0u) + 1u;
+                // Armed by the first "listed": a VM the platform never listed under this id is not taken for one
+                // that ended.
+                if (listed == 1) listed_once = true;
+                // Said in the result too: a platform that never lists the VM under this id hides a guest's shutdown
+                // as well, and without this nothing would show it.
+                result["vm_listed_once"] = listed_once;
+                if (listed == 0 && listed_once) { if (!gone_answers++) gone_since = api.now(); }
+                else gone_answers = 0;
+                // Gone for good: several answers in a row, over a time no restart from inside takes.
+                if (gone_answers >= CmsCalls::kGoneAnswers && api.now() - gone_since >= CmsCalls::kGoneMs) {
+                    result["guest_ended"] = true;
+                    emit("guest_ended");
+                    break;
+                }
+            }
             api.pause();
         }
         emit("releasing");
@@ -141,12 +175,16 @@ Json run_cms_lifetime(CmsCalls& api, const CmsLifetime& lifetime,
         result["kernel_debug"]["disabled"] = resources.debug_off_attempts > 0 && SUCCEEDED(resources.debug_off_hr);
     }
     result["storage_created"] = resources.storage_created;
+    // True only when a storage is held back on purpose; a storage left because its VM may still run is not "kept".
+    result["storage_kept"] = resources.kept && resources.storage_created;
+    if (api.reopened_storage) result["storage_reopened"] = true;
     result["container_maybe_created"] = resources.container_maybe_created;
     result["cleaned_up"] = resources.clean();
     result["cleanup"] = {{"terminate", hex_code(static_cast<unsigned long>(resources.terminate_hr))},
                          {"close_activity", hex_code(static_cast<unsigned long>(resources.activity_hr))},
                          {"close_container", hex_code(static_cast<unsigned long>(resources.container_hr))},
-                         {"delete_storage", hex_code(static_cast<unsigned long>(resources.delete_hr))},
+                         {"delete_storage", resources.kept ? std::string("kept")
+                                                           : hex_code(static_cast<unsigned long>(resources.delete_hr))},
                          {"close_storage", hex_code(static_cast<unsigned long>(resources.storage_hr))}};
     return result;
 }

@@ -23,6 +23,16 @@ void expect(bool condition, const std::string& what) {
     ++checks;
     if (!condition) throw std::runtime_error(what);
 }
+// cmd.exe reports the current directory with the filesystem's own casing, which
+// can differ from the case this test built the path with. Windows paths are
+// case-insensitive, so compare them that way (ASCII is enough for these paths).
+bool same_path_ci(const std::string& a, const std::string& b) {
+    if (a.size() != b.size()) return false;
+    const auto low = [](char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; };
+    for (std::size_t i = 0; i < a.size(); ++i)
+        if (low(a[i]) != low(b[i])) return false;
+    return true;
+}
 std::string decode(const std::string& text) {
     static const std::string table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     std::string out;
@@ -175,7 +185,7 @@ int main() {
         // Its folder.
         begun = table.handle("exec_start", Json{{"cmd", "exec_start"}, {"line", cmd + " /d /c cd"}, {"cwd", dbi::guest::workspace::utf8(vm.native())}});
         outcome = follow(table, id_of(begun));
-        expect(outcome.last.value("exit_code", 1u) == 0u && outcome.out == dbi::guest::workspace::utf8(vm.native()) + "\r\n", "cwd is the program's folder: [" + outcome.out + "]");
+        expect(outcome.last.value("exit_code", 1u) == 0u && same_path_ci(outcome.out, dbi::guest::workspace::utf8(vm.native()) + "\r\n"), "cwd is the program's folder: [" + outcome.out + "] expected [" + dbi::guest::workspace::utf8(vm.native()) + "]");
 
         // More output than one part carries: every line, once, in order.
         begun = exec(cmd + " /d /c \"for /L %i in (1,1,20000) do @echo line-%i-0123456789012345678901234567890123456789\"");

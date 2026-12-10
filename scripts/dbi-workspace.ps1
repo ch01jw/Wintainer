@@ -92,7 +92,7 @@ param(
     # exec, cp and the input commands (2026-12-03): a program's output and exit code, files in and out, and the
     # clicks and keys an AI tool sends, each as one command.
     [Parameter(Position = 0)][ValidateSet('start', 'viewer', 'view', 'desktop', 'demo', 'run', 'status', 'stop', 'cleanup', 'yield', 'hub', 'qualify', 'prepare',
-                                          'ps', 'mount', 'inspect', 'logs', 'screenshot', 'resolution',
+                                          'ps', 'mount', 'inspect', 'logs', 'screenshot', 'resolution', 'rm',
                                           'exec', 'cp', 'click', 'move', 'scroll', 'drag', 'type', 'key', 'windows', 'clipboard')][string]$Command = 'status',
     [string]$Root,
     [string]$Id,
@@ -155,6 +155,12 @@ param(
     [ValidateSet('notepad')][string[]]$App,
     # The new VM's name (start): shown on its tile in hub, in its window and in status. Up to 64 characters.
     [string]$Name,
+    # A kept VM (D-20261209-03, lab I-236 and I-238): a VM whose disk stays when it is stopped, so what was installed
+    # and written in it is there the next time. start -Keep -Name <name> makes one (the name: 1 to 32 of a-z, 0-9,
+    # '-' and '_'); start -Resume <name> runs it again on its disk; rm -Id <name> deletes it with its disk; ps -All
+    # lists the stopped ones too. One VM, not a template: it runs once at a time, on the image it was made on.
+    [switch]$Keep,
+    [string]$Resume,
     # The one program the new VM opens (start, D-20261105-06): its window is the view, so no logged-on desktop is
     # prepared (-NoDesktop). A full path to a program on this PC is run from its folder, put in the VM read-only;
     # this PC's notepad comes as -App notepad; Windows' own programs and any other text run in the VM as they are.
@@ -568,6 +574,84 @@ function Assert-NameFree([string]$name) {
     if (-not $same.Count) { return }
     throw ((L "'{0}' 이름의 VM이 이미 켜져 있습니다(ID {1}). 다른 이름을 주거나 그 VM을 먼저 끄세요({2} stop {1})." "A VM named '{0}' already runs (ID {1}). Give another name, or stop that VM first ({2} stop {1}).") -f $label, ([string]$same[0].id).Substring(0, 12), $frontEnd)
 }
+# ---- kept VMs (D-20261209-03) ----
+# A kept VM's name as dbictl takes it (workspace.hpp valid_kept_name): lower case, 1 to 32 of a-z, 0-9, '-' and '_',
+# starting with a letter or a digit. $null when the text cannot be one.
+function Get-KeptName([string]$name) {
+    $n = ([string]$name).Trim().ToLowerInvariant()
+    if ($n -cmatch '^[a-z0-9][a-z0-9_-]{0,31}$') { return $n }
+    return $null
+}
+# The kept VMs of this root, from the broker when one runs, else from its record files (dbictl does both; nothing is
+# started for it). Emitted one by one (collect with @()); $script:keptUnknown says the list could not be read.
+function Get-KeptVms {
+    $script:keptUnknown = $false
+    $r = Invoke-Dbictl @('workspace', 'kept', '--root', $Root)
+    if (-not $r.Json -or -not $r.Json.ok) { $script:keptUnknown = $true; return }
+    # No broker runs for this work folder (dbictl answered from the record files): a record that still says its VM
+    # runs was cut off together with its broker (a restart of the PC, a broker that was ended). It is listed as cut
+    # off; the next start of it lets the broker settle the record, and the disk stays.
+    $fromFiles = ($r.Json.result.broker -eq $false)
+    @($r.Json.result.kept | Where-Object { $_ -and $_.name } | ForEach-Object {
+        if ($fromFiles -and [string]$_.state -in 'running', 'creating') { $_.state = 'needs_reconcile' }
+        $_ })
+}
+function Find-KeptVm([string]$name) {
+    $n = Get-KeptName $name
+    if (-not $n) { $script:keptUnknown = $false; return $null }
+    return @(Get-KeptVms | Where-Object { [string]$_.name -ceq $n }) | Select-Object -First 1
+}
+# What a kept VM's state means, for the lists.
+function Get-KeptStateText($kept) {
+    if ($kept.error) { return (L "기록을 읽지 못함($($kept.error))" "record unreadable ($($kept.error))") }
+    switch ([string]$kept.state) {
+        'stopped' { return (L '꺼짐(디스크 보관)' 'stopped (disk kept)') }
+        'running' { return (L '켜짐' 'running') }
+        'creating' { return (L '처음 켜는 중' 'first start') }
+        'needs_reconcile' { return (L '끊김(디스크 보관, 다음 start 가 정리)' 'cut off (disk kept; the next start settles it)') }
+        'lost' { return (L '디스크 없음(rm 으로 지우기)' 'disk gone (remove it with rm)') }
+        default { return [string]$kept.state }
+    }
+}
+# The images kept VMs hold: a kept VM's disk hangs on the layer of the image it was made on, so that image stays
+# while the VM exists (dbictl refuses its retirement too: kept_vms_on_image). Read from this root's kept records,
+# read only. Unknown: a record that cannot be read or names no image yet - every image then counts as held.
+function Get-KeptPins {
+    $rows = @(); $keys = @(); $unknown = $false
+    $dir = Join-Path $Root 'kept'
+    if (Test-Path -LiteralPath $dir -PathType Container) {
+        foreach ($f in @(Get-ChildItem -LiteralPath $dir -Filter 'vm-*.json' -File -ErrorAction SilentlyContinue)) {
+            $r = try { Get-Content -LiteralPath $f.FullName -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $null }
+            $key = if ($r -and [string]$r.image_key -cmatch '^[0-9a-f]{64}$') { [string]$r.image_key } else { '' }
+            if ($key) { $keys += $key } else { $unknown = $true }
+            $rows += [pscustomobject]@{ Name = $(if ($r -and $r.name) { [string]$r.name } else { $f.BaseName.Substring(3) })
+                State = $(if ($r) { [string]$r.state } else { '' }); ImageKey = $key; Readable = [bool]$r }
+        }
+    }
+    return [pscustomobject]@{ Rows = @($rows); Names = @($rows | ForEach-Object Name); Keys = @($keys | Select-Object -Unique); Unknown = $unknown }
+}
+function Test-KeptPinned($pins, [string]$key) { return [bool]($pins -and @($pins.Rows).Count -and ($pins.Unknown -or $key -in @($pins.Keys))) }
+# A kept VM whose VM a restart or a crash ended waits for the broker's reconcile, which leaves its disk alone. This
+# asks for exactly that: with no storage listed, the broker settles records whose disk is kept or already gone and
+# deletes nothing (workspace.cpp reconcile, expect_storages).
+function Resolve-KeptRecords {
+    $r = Invoke-Dbictl @('workspace', 'reconcile', '--root', $Root, '--confirm-delete-storage', '--expect-storages', 'none')
+    return [bool]($r.Json -and $r.Json.ok)
+}
+# Why dbictl did not remove a kept VM, in words.
+function Get-KeptRemoveAdvice([string]$name, $result) {
+    $reason = [string]$result.outcome.reason
+    if (-not $reason -and $result.outcome.error) { $reason = [string]$result.outcome.error.code }
+    switch ($reason) {
+        'vm_present' { return (L "'$name' 의 VM이 아직 켜져 있습니다. 먼저 끄세요($frontEnd stop $name)." "The VM of '$name' still runs. Stop it first ($frontEnd stop $name).") }
+        'storage_delete_unverified' { return (L "이 Windows 빌드($(Get-OsId))에서 디스크 삭제는 아직 시험 단계입니다. --trial 을 붙여 다시 실행하세요($frontEnd rm $name --trial)." "On this Windows build ($(Get-OsId)) the disk delete is still a trial. Run it again with --trial ($frontEnd rm $name --trial).") }
+        'windows_sandbox_running' { return (L "Windows Sandbox가 켜져 있어 지우지 않았습니다. Sandbox를 닫은 뒤 다시 실행하세요." "Windows Sandbox runs, so nothing was deleted. Close it, then run this again.") }
+        'record_identity_incomplete' { return (L "'$name' 의 기록에 마지막으로 켜진 VM의 ID가 없어, 그 VM이 꺼졌는지 확인할 수 없습니다. 지우지 않았습니다." "The record of '$name' does not name the VM that last ran on its disk, so it cannot be checked that the VM is gone. Nothing was deleted.") }
+        'record_not_bound_to_image' { return (L "'$name' 이 만들어진 이미지가 이 작업 폴더에 없어 디스크가 이 제품 것인지 확인할 수 없습니다. 지우지 않았습니다." "The image '$name' was made on is not in this work folder, so its disk cannot be checked as this product's. Nothing was deleted.") }
+        default { return (L "'$name' 을 지우지 못했습니다($reason). 지워진 것은 없습니다." "Could not remove '$name' ($reason). Nothing was deleted.") }
+    }
+}
+
 # Every record of this root: from the broker when it runs, else the record files it keeps (read only). Emitted one
 # by one (collect with @()). $script:workspacesFromFiles says which (the files hold the last state the broker wrote).
 function Get-AllWorkspaces {
@@ -2351,6 +2435,9 @@ function Request-Workspace {
     $arguments = @('workspace', 'start', '--root', $Root, '--memory-mb', "$MemoryMb", '--viewer', '--confirm-start')
     if ($Trial) { $arguments += '--trial-unverified-build' }
     if ($AllowExtraImage) { $arguments += '--allow-extra-image' }
+    # A kept VM (the start command set these): a new one of that name, or the one of that name again.
+    if ($script:keepAs) { $arguments += @('--keep-as', $script:keepAs) }
+    if ($script:resumeKept) { $arguments += @('--resume', $script:resumeKept) }
     if ($Name) {
         $label = ($Name -replace '[\x00-\x1f]', ' ' -replace '"', "'").Trim()
         if ($label.Length -gt 64) { $label = $label.Substring(0, 64) }
@@ -2377,6 +2464,18 @@ function Request-Workspace {
     # refusal, for the case where the two counts differ by a megabyte or this launcher could not read the PC's memory.
     if ($r.Json -and [string]$r.Json.error.code -eq 'memory_exceeds_host') {
         throw (L "요청한 메모리($MemoryMb MB)가 이 PC의 메모리보다 큽니다. 더 작게 주세요(-m)." "The memory asked for ($MemoryMb MB) is more than this PC's memory. Ask for less (-m).")
+    }
+    if ($r.Json -and [string]$r.Json.error.code -like 'kept_*') {
+        $keptName = if ($script:keepAs) { $script:keepAs } else { $script:resumeKept }
+        throw $(switch ([string]$r.Json.error.code) {
+            'kept_exists' { (L "'$keptName' 이름의 보관 VM이 이미 있습니다. 다시 켜려면 '$frontEnd start $keptName', 지우려면 '$frontEnd rm $keptName'." "A kept VM named '$keptName' already exists. Start it with '$frontEnd start $keptName', or delete it with '$frontEnd rm $keptName'.") }
+            'kept_not_found' { (L "'$keptName' 이름의 보관 VM이 없습니다($frontEnd ps -a 로 확인하세요)." "There is no kept VM named '$keptName' (see $frontEnd ps -a).") }
+            'kept_in_use' { (L "보관 VM '$keptName' 은(는) 이미 켜져 있습니다." "The kept VM '$keptName' already runs.") }
+            'kept_needs_reconcile' { (L "보관 VM '$keptName' 은(는) 켜진 채 끊겼고 아직 정리되지 않았습니다. 그 VM이 아직 꺼지는 중일 수 있으니 잠시 뒤 다시 해 보세요. 계속되면 '$frontEnd cleanup' 으로 확인하세요(디스크는 그대로입니다)." "The kept VM '$keptName' was cut off while it ran and is not settled yet. Its VM may still be ending: try again in a minute. If this stays, see '$frontEnd cleanup' (its disk is untouched).") }
+            'kept_lost' { (L "보관 VM '$keptName' 의 디스크가 Windows에 없습니다. '$frontEnd rm $keptName' 으로 기록을 지우세요." "Windows no longer has the disk of the kept VM '$keptName'. Delete its record with '$frontEnd rm $keptName'.") }
+            'kept_limit' { (L "보관 VM이 너무 많습니다(64개). 안 쓰는 것을 '$frontEnd rm <이름>' 으로 지우세요." "Too many kept VMs (64). Delete one you do not use with '$frontEnd rm <NAME>'.") }
+            default { (L "start 실패: $([string]$r.Json.error.message)" "start failed: $([string]$r.Json.error.message)") }
+        })
     }
     if (-not $r.Json -or -not $r.Json.ok) { throw (L "start 실패: $($r.Text.Trim())" "start failed: $($r.Text.Trim())") }
     $wid = $r.Json.result.id
@@ -2423,7 +2522,16 @@ function Get-ErrorCode($record) {
 function Get-StartAdvice($w, [string]$code) {
     $message = [string]$w.Record.result.error.message
     $cleanupCommand = "$frontEnd cleanup -Execute$(if ($Trial) { ' -Trial' })"
+    $keptName = if ($w.Record.kept -and $w.Record.kept.name) { [string]$w.Record.kept.name } else { '' }
     switch ($code) {
+        # A kept VM starts only on the image it was made on, on the Windows build that image was prepared for
+        # (workspace_native.cpp open_kept_image). Its disk is untouched by these refusals.
+        'kept_image_other_build' { return (L "보관 VM '$keptName' 은(는) 다른 Windows 빌드에서 만든 것이라 지금 빌드($(Get-OsId))에서는 켤 수 없습니다(Windows 업데이트 뒤). 디스크는 그대로지만 다시 쓸 방법이 없으니 '$frontEnd rm $keptName' 으로 지우고 새로 만드세요." "The kept VM '$keptName' was made on another Windows build and cannot start on this one ($(Get-OsId)), as after a Windows update. Its disk is untouched, but there is no way to use it again: delete it with '$frontEnd rm $keptName' and make a new one.") }
+        'kept_image_missing' { return (L "보관 VM '$keptName' 을 만든 이미지가 이 작업 폴더에 없습니다. 켤 수 없습니다(디스크는 그대로). '$frontEnd rm $keptName' 으로 지우고 새로 만드세요." "The image the kept VM '$keptName' was made on is not in this work folder, so it cannot start (its disk is untouched). Delete it with '$frontEnd rm $keptName' and make a new one.") }
+        'kept_image_changed' { return (L "보관 VM '$keptName' 을 만든 이미지가 그때와 다릅니다(레이어가 바뀜). 켜지 않았습니다(디스크는 그대로). '$frontEnd rm $keptName' 으로 지우고 새로 만드세요." "The image the kept VM '$keptName' was made on is not what it was (its layer changed). It was not started (its disk is untouched). Delete it with '$frontEnd rm $keptName' and make a new one.") }
+        'kept_storage_missing' { return (L "보관 VM '$keptName' 의 디스크가 Windows에 없습니다(Windows 업데이트나 재시작이 지웠을 수 있습니다). '$frontEnd rm $keptName' 으로 기록을 지우세요." "Windows no longer has the disk of the kept VM '$keptName' (a Windows update or a restart may have removed it). Delete its record with '$frontEnd rm $keptName'.") }
+        'kept_storage_unusable' { return (L "보관 VM '$keptName' 의 디스크가 기록과 맞지 않아 켜지 않았습니다(디스크는 그대로). 자세히: '$frontEnd status $($w.Id)'" "The disk of the kept VM '$keptName' does not match its record, so it was not started (the disk is untouched). Details: '$frontEnd status $($w.Id)'") }
+        'kept_record_incomplete' { return (L "보관 VM '$keptName' 의 기록이 온전하지 않아 켜지 않았습니다. 자세히: '$frontEnd status $($w.Id)'" "The record of the kept VM '$keptName' is incomplete, so it was not started. Details: '$frontEnd status $($w.Id)'") }
         'host_contract_unverified' { return (Get-PlanAdvice (Get-Plan)) }
         'image_needs_reconcile' {
             # A preparation that ended in a failure left its layer (2026-11-15): which step, and both ways out.
@@ -2492,7 +2600,8 @@ function Get-LayerOutlook($plan = $null) {
 function Start-Workspace([switch]$KeepStaleDisks) {
     # One host check serves the layer outlook and, once the VM runs, the image's origin (Save-ImageOrigin).
     $plan = try { Get-Plan } catch { $null }
-    $outlook = Get-LayerOutlook $plan
+    # A kept VM that starts again runs on the image it was made on: no layer is prepared for it.
+    $outlook = if ($script:resumeKept) { $null } else { Get-LayerOutlook $plan }
     if ($outlook) {
         # Preparing a layer uses CmService as qualify does: not beside the user's Sandbox (host-safety review 2026-11-03).
         $null = Assert-SandboxClear
@@ -2538,6 +2647,12 @@ function Start-Workspace([switch]$KeepStaleDisks) {
         if ($attempt -eq 1 -and $w.State -eq 'Failed' -and $w.Record.cleanup_confirmed -and
             $code -in 'startup_timeout', 'payload_attach_failed', 'guest_stopped') {
             Say (L "VM이 제대로 켜지지 않았습니다($code). 정리가 확인돼 한 번 더 시도합니다." "The VM did not start properly ($code). Its cleanup is confirmed, so it is tried once more.")
+            # A new kept VM whose VM had come up before it failed has its disk by now (the broker kept it): the second
+            # attempt starts that kept VM again instead of asking for a new one of the same name.
+            if ($script:keepAs) {
+                $made = Find-KeptVm $script:keepAs
+                if ($made -and [string]$made.state -eq 'stopped') { $script:resumeKept = $script:keepAs; $script:keepAs = $null }
+            }
             continue
         }
         Close-KernelDebugger
@@ -2599,7 +2714,8 @@ function Stop-Workspace([string]$wid, [switch]$AcceptEnded) {
 # (dry run, then --expect-layer; lab I-89, this PC I-90), never by path.
 $layerStore = Join-Path $env:ProgramData 'Microsoft\Windows\Containers\Layers'
 # Workspaces a restart or a broker crash ended (their VM is gone, their disk - the CmService storage -
-# may remain): the broker's dry run says which it would settle and which disk that deletes. Changes nothing.
+# may remain): the broker's dry run says which it would settle and which disk that deletes. It deletes and settles
+# nothing (the broker may complete a kept VM's workspace record with the ids its kept record has).
 function Get-StaleWorkspaces {
     $r = Invoke-Dbictl @('workspace', 'reconcile', '--root', $Root, '--dry-run')
     if (-not ($r.Json -and $r.Json.ok)) { return $null }
@@ -3457,6 +3573,12 @@ function Invoke-UpdateYield($block) {
         'sandbox' { return ($line + ' ' + (L '사용자 Windows Sandbox가 실행 중이라 Wintainer 이미지는 다음 확인 때 치웁니다.' 'The user''s Windows Sandbox runs, so the Wintainer images are deleted at a later check.')) }
         'state_unreadable' { return ($line + ' ' + (L '이 PC의 상태(이미지 계획이나 레이어 목록)를 읽지 못해 이번에는 스스로 치우지 않았습니다. 다음 확인 때 다시 봅니다.' 'The state of this PC (the image plan or the layer list) could not be read, so nothing was deleted by itself this time. It is looked at again at the next check.')) }
         'not_covered' { $script:autoCleanNotice = $true; return ($line + ' ' + (Get-UpdateBlockAdvice $block)).Trim() }
+        'kept_vms' {
+            # A kept VM's disk hangs on this work folder's image: the image cannot go while the kept VM exists, and
+            # deleting a kept VM is a person's decision (what is in it is lost).
+            $script:autoCleanNotice = $true
+            return ($line + ' ' + (L "보관 VM($(@($r.kept) -join ', '))이 이 작업 폴더의 이미지에 묶여 있어 스스로 치우지 않았습니다. 업데이트가 설치되려면 보관 VM을 지워야 합니다('$frontEnd rm <이름>': 그 VM 안의 파일과 설치한 프로그램이 사라집니다). 그 뒤 '$frontEnd yield -Execute'." "Nothing was deleted by itself: the kept VM(s) $(@($r.kept) -join ', ') are bound to this work folder's image. For the update to install, the kept VMs have to be deleted ('$frontEnd rm <NAME>': the files and programs in that VM are lost), then '$frontEnd yield -Execute'."))
+        }
         'not_all_deletable' {
             $script:autoCleanNotice = $true
             # A layer of ours that cannot be deleted here at all: a yield by hand would not help either.
@@ -3568,6 +3690,19 @@ function Wait-PrepareLock([int]$Minutes = $TimeoutMinutes, [switch]$Hold) {
         Start-Sleep -Seconds 5
     }
 }
+# The self-test's VM is the product's own. It is never the kept VM that the start which brought the check here
+# asked for, and it does not carry that kept VM's name (lab 2026-12-10: the check's VM took --keep-as, so the kept
+# VM existed - stopped, on the check's disk - before the start it was meant for, and that start was refused; with
+# --resume the check would have run on the person's disk). A plain start's name goes to the check's VM as before.
+# What the start asked for is back when this returns.
+function Start-SelfTestWorkspace {
+    $askedKeep = $script:keepAs; $askedResume = $script:resumeKept
+    $script:keepAs = $null; $script:resumeKept = $null
+    try {
+        if ($askedKeep -or $askedResume) { $Name = '' }
+        return (Start-Workspace -KeepStaleDisks)
+    } finally { $script:keepAs = $askedKeep; $script:resumeKept = $askedResume }
+}
 # -NoDesktop is the person's choice for this run, also when start qualifies: no hidden logon then (host-safety
 # review 2026-11-03). A later start that does want the desktop finds it unverified and qualifies again.
 function Invoke-QualifyCore([switch]$FromStart) {
@@ -3674,7 +3809,7 @@ function Invoke-QualifyCore([switch]$FromStart) {
     try {
         # The entry check is a minute or more old by now (stability wait, observation).
         $null = Assert-SandboxClear
-        $ws = Start-Workspace -KeepStaleDisks
+        $ws = Start-SelfTestWorkspace
         $wid = $ws.Id
         $record.workspace = $wid
         $record.steps.start = [ordered]@{ ok = $true; running_seconds = $ws.RunningSeconds; agent_seconds = $ws.AgentSeconds; boot_step = [string]$ws.Reply.boot.step }
@@ -3792,6 +3927,9 @@ function Invoke-AutoClean($plan) {
     $script:autoCleanNotice = $false
     $inUse = Get-InUseImage $plan
     $old = @(Get-OldImageKeys $inUse)
+    # An old image a kept VM was made on stays while that VM exists: it is no old layer to delete or to tell about.
+    $pins = Get-KeptPins
+    $old = @($old | Where-Object { -not (Test-KeptPinned $pins $_) })
     if (-not $old.Count) { return '' }
     $c = Get-AutoCleanCandidates $plan $old
     if (-not (Test-LayerPolicy)) {
@@ -4064,7 +4202,7 @@ function Invoke-Cleanup([switch]$Auto, [switch]$Yield) {
     if ($yielding -and $All) { throw (L '-All(전체 제거)과 -ForUpdate(yield)는 함께 쓰지 않습니다.' '-All (full removal) and -ForUpdate (yield) cannot be combined.') }
     $removeAll = [bool]$All -and -not $Auto
     $doDelete = [bool]$Execute -or $Auto
-    $script:autoCleanResult = [ordered]@{ deleted = @(); deferred = 0; left = 0; unlisted = 0; reason = ''; record = ''; trial_needed = $false; trial_reason = '' }
+    $script:autoCleanResult = [ordered]@{ deleted = @(); deferred = 0; left = 0; unlisted = 0; reason = ''; record = ''; trial_needed = $false; trial_reason = ''; kept = @() }
     # The policy's yield runs only under a policy that covers it and for the update its caller named (Invoke-UpdateYield),
     # whoever calls (review F5a).
     if ($Auto -and $yielding -and (-not (Test-LayerPolicyCovers 'update_yield') -or -not $script:updateYieldTarget)) { $script:autoCleanResult.reason = 'not_covered'; return }
@@ -4117,6 +4255,12 @@ function Invoke-Cleanup([switch]$Auto, [switch]$Yield) {
         # tells this build's old images from the current one.
         if ($Auto -and -not $yielding -and -not $inUse) { $script:autoCleanResult.reason = 'no_current_image'; return }
         $images = @(Get-Images $build $inUse)
+        # Kept VMs (D-20261209-03): the image a kept VM was made on stays while that VM exists (its disk hangs on the
+        # image's layer; dbictl refuses that retirement too). No cleanup takes such an image, and the policy's yield,
+        # which is all or nothing, takes nothing then.
+        $pins = Get-KeptPins
+        $pinned = @($images | Where-Object { Test-KeptPinned $pins $_.Key } | ForEach-Object Key)
+        if ($Auto -and $yielding -and $pins.Rows.Count) { $script:autoCleanResult.reason = 'kept_vms'; $script:autoCleanResult.kept = @($pins.Names); return }
         if ($Auto -and $yielding) {
             # The policy's yield takes what the policy always took (another build's layer, an old image of this build
             # with a recorded update origin) and the image in use - never an interrupted or failed image (D-20261027-02;
@@ -4143,6 +4287,8 @@ function Invoke-Cleanup([switch]$Auto, [switch]$Yield) {
         # The image in use goes last: when a run stops before its end, an old layer is gone and not the one the next start
         # needs (second review F2).
         $targets = @(@($targets | Where-Object { $_.State -ne 'current' }) + @($targets | Where-Object { $_.State -eq 'current' }))
+        $heldBack = @($targets | Where-Object { $_.Key -in $pinned })
+        $targets = @($targets | Where-Object { $_.Key -notin $pinned })
         $pending = @($images | Where-Object State -eq 'retire_pending')
         $label = @{ current = if ($removeAll -or $yielding) { (L '이 빌드용 — 지움' 'for this build - delete') } else { (L '이 빌드용 — 남김' 'for this build - keep') }; other_build = (L '다른 빌드용 — 지움' 'for another build - delete')
             superseded = (L '같은 빌드의 옛 이미지 — 지움' 'old image of the same build - delete'); incomplete = (L '준비가 끊기거나 실패한 이미지 — 지움' 'interrupted or failed image - delete')
@@ -4152,10 +4298,16 @@ function Invoke-Cleanup([switch]$Auto, [switch]$Yield) {
         Say (L "Wintainer가 이 작업 폴더로 이 PC에 남긴 것(Windows $build)" "What Wintainer left on this PC for this work folder (Windows $build)")
         if ($yielding) { Write-Host (L '  Windows 누적 업데이트가 설치될 수 있게 이 작업 폴더의 이미지를 모두 치웁니다(지금 쓰는 것도). 폴더·설정은 남고, 업데이트·재부팅 뒤 다시 준비합니다.' '  Yielding to a Windows cumulative update: every image of this work folder goes (the one in use too). The folders and settings stay; the image is prepared again after the update and restart.') }
         foreach ($i in $images) {
-            Write-Host ((L "  이미지 {0}…  레이어 {1}  빌드 {2}  : {3}" "  Image {0}...  layer {1}  build {2}  : {3}") -f $i.Key.Substring(0, 8), $(if ($i.Layer) { $i.Layer } else { '?' }), $i.Build, $label[$i.State])
+            Write-Host ((L "  이미지 {0}…  레이어 {1}  빌드 {2}  : {3}" "  Image {0}...  layer {1}  build {2}  : {3}") -f $i.Key.Substring(0, 8), $(if ($i.Layer) { $i.Layer } else { '?' }), $i.Build,
+                $(if ($i.Key -in $pinned -and $i.State -ne 'retired') { (L '보관 VM이 쓰는 이미지 — 남김' 'used by a kept VM - keep') } else { $label[$i.State] }))
             if ($i.Error) { Write-Host "      $($i.Error.Substring(0, [Math]::Min(200, $i.Error.Length)))" }
         }
         if (-not $images.Count) { Write-Host (L '  이미지 없음' '  No image') }
+        foreach ($k in $pins.Rows) {
+            Write-Host ((L "  보관 VM {0}  : {1}{2} — 남김(지우기: $frontEnd rm {0})" "  Kept VM {0}  : {1}{2} - kept (delete it: $frontEnd rm {0})") -f $k.Name,
+                $(if ($k.Readable) { Get-KeptStateText ([pscustomobject]@{ state = $k.State }) } else { (L '기록을 읽지 못함' 'record unreadable') }),
+                $(if ($k.ImageKey) { (L " · 이미지 $($k.ImageKey.Substring(0, 8))… 에 묶임" " - bound to image $($k.ImageKey.Substring(0, 8))...") } else { '' }))
+        }
         foreach ($w in @($stale | Where-Object { $_ })) {
             $what = if ($w.outcome.would_settle) {
                 if ($w.outcome.would_delete_storage) { (L "재부팅·비정상 종료로 끝남 — 디스크 $($w.outcome.would_delete_storage) 지움(VM 안 파일이 사라짐)" "ended with a restart or a crash - delete disk $($w.outcome.would_delete_storage) (the files in the VM are lost)") } else { (L '끝남 — 기록만 정리' 'ended - clean up the record only') }
@@ -4168,6 +4320,15 @@ function Invoke-Cleanup([switch]$Auto, [switch]$Yield) {
         Write-Host (L "  작업 폴더 $Root : $(& $size $Root)" "  Work folder $Root : $(& $size $Root)")
         Write-Host (L "  실행기 기록 $logDir : $(& $size $logDir)" "  Launcher records $logDir : $(& $size $logDir)")
         Write-Host (L "  지울 레이어 $($targets.Count)개, 작업 환경 디스크 $($wantDisks.Count)개$(if ($removeAll) { ' + 두 폴더(제거)' })" "  Layers to delete: $($targets.Count), VM disks: $($wantDisks.Count)$(if ($removeAll) { ' + both folders (removal)' })")
+        # What the kept VMs keep this run from doing, said with the list and again as the refusal of an -Execute.
+        $keptHold = ''
+        if ($pins.Rows.Count -and ($yielding -or $removeAll -or $heldBack.Count)) {
+            $keptNames = $pins.Names -join ', '
+            $keptHold = if ($yielding) { L "보관 VM($keptNames)이 이 작업 폴더의 이미지에 묶여 있어 그 이미지는 치울 수 없고, Windows 누적 업데이트는 계속 막힙니다. 비켜 주려면 먼저 보관 VM을 지워야 합니다($frontEnd rm <이름>: 그 VM 안의 파일과 설치한 프로그램이 사라집니다)." "The kept VM(s) $keptNames are bound to this work folder's image, so that image cannot go and a Windows cumulative update stays blocked. To get out of its way, delete the kept VMs first ($frontEnd rm <NAME>: the files and programs in that VM are lost)." }
+                        elseif ($removeAll) { L "보관 VM($keptNames)이 있어 전체 제거를 하지 않습니다. 먼저 보관 VM을 지우세요($frontEnd rm <이름>: 그 VM 안의 파일과 설치한 프로그램이 사라집니다)." "The kept VM(s) $keptNames exist, so the full removal is not done. Delete the kept VMs first ($frontEnd rm <NAME>: the files and programs in that VM are lost)." }
+                        else { L "보관 VM($keptNames)이 쓰는 이미지 $($heldBack.Count)개는 지우지 않습니다. 지우려면 먼저 그 보관 VM을 지우세요($frontEnd rm <이름>)." "$($heldBack.Count) image(s) the kept VM(s) $keptNames use are not deleted. To delete them, delete those kept VMs first ($frontEnd rm <NAME>)." }
+            Write-Host "  $keptHold"
+        }
         # The whole PC (2026-11-15, I-181): cleanup sees this work folder only, and the layers other work folders made
         # went unnoticed (15 for one Windows build). Listed with whose they are; only this work folder's are deleted here.
         $pc = Get-PcLayers
@@ -4197,6 +4358,9 @@ function Invoke-Cleanup([switch]$Auto, [switch]$Yield) {
             Say (L "보기만 했습니다. 지우려면: cleanup$(if ($removeAll) { ' -All' }) -Execute$(if ($Trial) { ' -Trial' })" "Shown only. To delete: cleanup$(if ($removeAll) { ' -All' }) -Execute$(if ($Trial) { ' -Trial' })")
             return
         }
+        # A person's yield or full removal beside kept VMs deletes nothing: the yield would not unblock the update (the
+        # held image stays), and removing the work folder would leave the kept VMs' disks without their records.
+        if (-not $Auto -and $keptHold -and ($yielding -or $removeAll)) { throw $keptHold }
 
         # The layer policy waits for a moment when no VM runs (the next prepare, or the stop of the last VM), and while
         # the user's Sandbox runs (no notice every 30 minutes for that).
@@ -4229,6 +4393,14 @@ function Invoke-Cleanup([switch]$Auto, [switch]$Yield) {
                 continue
             }
             $r = $d.Json.result
+            # dbictl's own word that kept VMs hold this image (the list above is this launcher's reading of the same
+            # records): never deleted, whoever asks.
+            $keptOnImage = @($r.kept_vms | Where-Object { $null -ne $_ })
+            if ($keptOnImage.Count) {
+                if (-not $Auto) { throw (L "이미지 $($t.Key.Substring(0, 8))… 는 보관 VM($($keptOnImage -join ', '))이 쓰고 있어 지우지 않습니다. 먼저 그 보관 VM을 지우세요($frontEnd rm <이름>)." "Image $($t.Key.Substring(0, 8))... is used by the kept VM(s) $($keptOnImage -join ', ') and is not deleted. Delete those kept VMs first ($frontEnd rm <NAME>).") }
+                [pscustomobject]@{ Key = $t.Key; Layer = $t.Layer; Present = $true; Claims = 0; Rebuilt = @(); Deferred = $true }
+                continue
+            }
             # A disk the reconcile below deletes first may still hang off the layer.
             $refusals = @($r.assessment.refusals | Where-Object {
                 -not ($_ -eq 'retire_unclaimed_dependents' -and -not @($r.assessment.unclaimed | Where-Object { [string]$_.id -notin $disksFirst }).Count) })
@@ -4519,6 +4691,41 @@ switch ($Command) {
             if ($programRequest.Kind -eq 'host' -and -not (Test-ShareCovers $programRequest.Folder (Get-ShareRequests))) { $Share = @(@($Share) + $programRequest.Folder | Where-Object { $_ }) }
             if ($programRequest.Kind -eq 'app') { $App = @(@($App) + $programRequest.App | Where-Object { $_ } | Select-Object -Unique) }
         }
+        # A kept VM (D-20261209-03): -Keep -Name <name> makes a new one, -Resume <name> runs an existing one again.
+        # Its name is the VM's name too, so every other command finds it by that name while it runs.
+        $script:keepAs = $null
+        $script:resumeKept = $null
+        if ($Keep -and $Resume) { throw (L '-Keep 과 -Resume 은 함께 쓰지 않습니다.' '-Keep and -Resume are not used together.') }
+        if ($Keep -or $Resume) {
+            if ($KernelDebug) { throw (L '보관 VM은 커널 디버거(--kd)와 함께 켤 수 없습니다.' 'A kept VM cannot be started with the kernel debugger (--kd).') }
+            $keptName = Get-KeptName $(if ($Resume) { $Resume } else { $Name })
+            if (-not $keptName) {
+                throw (L "보관 VM의 이름은 영문 소문자·숫자·'-'·'_' 로 1~32자이고 글자나 숫자로 시작합니다(예: $frontEnd run --keep --name dev)." "A kept VM's name is 1 to 32 of a-z, 0-9, '-' and '_' and starts with a letter or a digit (for example: $frontEnd run --keep --name dev).")
+            }
+            $existing = Find-KeptVm $keptName
+            if ($script:keptUnknown) { throw (L '보관 VM 목록을 읽지 못했습니다. 잠시 뒤 다시 실행하세요.' 'The kept VMs could not be listed. Run this again in a moment.') }
+            if ($Keep) {
+                if ($existing) { throw (L "'$keptName' 이름의 보관 VM이 이미 있습니다. 다시 켜려면 '$frontEnd start $keptName', 지우려면 '$frontEnd rm $keptName'." "A kept VM named '$keptName' already exists. Start it with '$frontEnd start $keptName', or delete it with '$frontEnd rm $keptName'.") }
+                $script:keepAs = $keptName
+            } else {
+                if (-not $existing) { throw (L "'$keptName' 이름의 보관 VM이 없습니다($frontEnd ps -a 로 확인하세요). 새로 만들려면: $frontEnd run --keep --name $keptName" "There is no kept VM named '$keptName' (see $frontEnd ps -a). To make one: $frontEnd run --keep --name $keptName") }
+                if ($existing.error) { throw (L "보관 VM '$keptName' 의 기록을 읽지 못했습니다($($existing.error))." "The record of the kept VM '$keptName' could not be read ($($existing.error)).") }
+                # Its VM was cut off (a restart, a crash): the broker settles that record and leaves the disk.
+                if ([string]$existing.state -eq 'needs_reconcile') {
+                    Say (L "보관 VM '$keptName' 은(는) 켜진 채 끊겼습니다(PC 재시작 등). 기록을 정리하고 켭니다(디스크는 그대로)." "The kept VM '$keptName' was cut off while it ran (a restart of the PC, for example). Its record is settled first (the disk stays).")
+                    $null = Resolve-KeptRecords
+                    $existing = Find-KeptVm $keptName
+                }
+                if ($existing -and [string]$existing.state -eq 'running') { throw (L "보관 VM '$keptName' 은(는) 이미 켜져 있습니다($frontEnd ps)." "The kept VM '$keptName' already runs ($frontEnd ps).") }
+                if ($existing -and [string]$existing.state -eq 'lost') { throw (L "보관 VM '$keptName' 의 디스크가 Windows에 없습니다. '$frontEnd rm $keptName' 으로 기록을 지우세요." "Windows no longer has the disk of the kept VM '$keptName'. Delete its record with '$frontEnd rm $keptName'.") }
+                $script:resumeKept = $keptName
+            }
+            $Name = $keptName
+        }
+        # A plain VM does not take a kept VM's name: `rm <name>` would then name both, and rm deletes a kept VM's disk.
+        elseif ($Name -and (Find-KeptVm $Name)) {
+            throw (L "'$(Get-KeptName $Name)' 은(는) 보관 VM의 이름입니다. 그 VM을 켜려면 '$frontEnd start $(Get-KeptName $Name)', 새 VM에는 다른 이름을 주세요." "'$(Get-KeptName $Name)' is the name of a kept VM. Start that VM with '$frontEnd start $(Get-KeptName $Name)', or give the new VM another name.")
+        }
         if ($Name) { Assert-NameFree $Name }
         # Every version (D-20261103-01): a Windows build or package not qualified on this PC yet is qualified here
         # first, under the same -Trial consent, instead of stopping with "run qualify -Trial". A prepare that is
@@ -4626,11 +4833,17 @@ switch ($Command) {
         if ($hintLabel.Length -gt 64) { $hintLabel = $hintLabel.Substring(0, 64) }
         $short = if (-not $hintLabel) { $wid.Substring(0, 12) } elseif ($hintLabel -match '^[\w.-]+$') { $hintLabel } else { "'" + ($hintLabel -replace "'", "''") + "'" }
         Say ((L "다음: {0} ps  /  {0} exec {1} cmd.exe /c dir  /  {0} screenshot {1}  /  {0} stop {1}" "Next: {0} ps  /  {0} exec {1} cmd.exe /c dir  /  {0} screenshot {1}  /  {0} stop {1}") -f $self, $short)
+        $keptStarted = if ($script:keepAs) { $script:keepAs } else { $script:resumeKept }
+        if ($keptStarted) {
+            Say ((L "보관 VM '{1}': 꺼도 디스크가 남습니다. 끄기 {0} stop {1}  /  다시 켜기 {0} start {1}  /  디스크까지 지우기 {0} rm {1}. 이 Windows 빌드와 지금의 이미지에 묶여 있어, Windows 누적 업데이트 뒤에는 다시 켜지지 않을 수 있습니다." "Kept VM '{1}': its disk stays when it is stopped. Stop: {0} stop {1}  /  start again: {0} start {1}  /  delete it with its disk: {0} rm {1}. It is bound to this Windows build and the current image, so it may not start again after a Windows cumulative update.") -f $self, $keptStarted)
+        }
         # partial: the VM runs, but something asked for with it (window, desktop, network, a mount, the program) did not arrive.
         if ($Json) {
             # desktop: none | ready | preparing (the logon goes on for up to a minute after this answer) | skipped |
             # unavailable | failed.
             $started = [ordered]@{ ok = $true; vm = $wid; name = $hintLabel; partial = [bool]$partial; desktop = $desktopState }
+            # kept: the kept VM this VM is (its disk stays when it is stopped), else absent.
+            if ($keptStarted) { $started.kept = $keptStarted }
             if ($desktopState -eq 'skipped' -and $script:lastDesktop) { $started.desktop_reason = [string]$script:lastDesktop.skipped }
             # A Windows cumulative update that waits behind this work folder's image: said in the result too.
             if ($updateBlock) { $started.windows_update_notice = [string](Get-UpdateStartNotice $updateBlock) }
@@ -4926,20 +5139,35 @@ switch ($Command) {
         # docker ps: the running VMs (-All: every record of this root), newest first.
         $now = (Get-Date).ToUniversalTime()
         $rows = @(Get-AllWorkspaces | Where-Object { $All -or -not (Test-Ended ([string]$_.state)) } | Sort-Object { [string]$_.created_at } -Descending)
+        # The kept VMs (their disks stay while they are stopped): listed by --json always, by the table with -All.
+        $keptRows = @(Get-KeptVms)
+        $keptTable = {
+            $keptRows | ForEach-Object { [pscustomobject]([ordered]@{ (L '보관 VM' 'KEPT VM') = [string]$_.name; (L '상태' 'STATE') = (Get-KeptStateText $_)
+                (L '만든 때' 'CREATED') = (Format-Age ([string]$_.created_at) $now); (L '켠 횟수' 'STARTS') = $_.starts }) } | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
+        }
         if ($Json) {
             ConvertTo-AsciiJson ([ordered]@{ ok = $true; from_record_files = [bool]$script:workspacesFromFiles; vms = @($rows | ForEach-Object {
                 [ordered]@{ id = [string]$_.id; name = [string]$_.label; state = [string]$_.state; created_at = [string]$_.created_at; memory_mb = $_.memory_mb
                             network = $(if ($_.network) { [string]$_.network } else { 'none' }); desktop = [bool]$_.viewer_session
-                            mounts = @($_.host_shares | Where-Object { $_ -and $_.state -eq 'Attached' }).Count } }) })
+                            mounts = @($_.host_shares | Where-Object { $_ -and $_.state -eq 'Attached' }).Count
+                            kept = $(if ($_.kept -and $_.kept.name) { [string]$_.kept.name } else { $null }) } })
+                kept = @($keptRows | ForEach-Object {
+                    [ordered]@{ name = [string]$_.name; state = $(if ($_.error) { 'unreadable' } else { [string]$_.state }); created_at = [string]$_.created_at
+                                last_stopped_at = [string]$_.last_stopped_at; starts = $_.starts; vm = [string]$_.workspace_id } }) })
         }
         elseif ($Quiet) { $rows | ForEach-Object { [string]$_.id } }
-        elseif (-not $rows.Count) { Say $(if ($All) { (L '기록된 VM이 없습니다.' 'No VM is recorded.') } else { (L '켜진 VM이 없습니다(꺼진 것까지: ps -a).' 'No VM runs (stopped ones too: ps -a).') }) }
+        elseif (-not $rows.Count -and $All -and $keptRows.Count) { & $keptTable }
+        elseif (-not $rows.Count) {
+            Say $(if ($All) { (L '기록된 VM이 없습니다.' 'No VM is recorded.') } else { (L '켜진 VM이 없습니다(꺼진 것까지: ps -a).' 'No VM runs (stopped ones too: ps -a).') })
+            if ($keptRows.Count) { Say ((L "보관 VM {0}개: {1} (다시 켜기: $frontEnd start <이름>)" "{0} kept VM(s): {1} (start one again: $frontEnd start <NAME>)") -f $keptRows.Count, ((@($keptRows) | ForEach-Object { [string]$_.name }) -join ', ')) }
+        }
         else {
             $rows | ForEach-Object { ConvertTo-PsRow $_ $now } | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
             # Read from the record files (no broker runs): a VM shown as running there ended with a restart or a crash.
             if ($script:workspacesFromFiles -and @($rows | Where-Object { -not (Test-Ended ([string]$_.state)) }).Count) {
                 Say (L '이 PC에 Wintainer 브로커가 없어 기록 파일의 마지막 상태입니다. 켜진 것으로 보이는 VM은 PC 재시작이나 비정상 종료로 이미 끝났습니다. 남은 디스크는 wintainer cleanup 으로 보고 -Execute 로 지웁니다(자동 삭제를 켠 PC는 다음 run 이 지웁니다).' 'No Wintainer broker runs on this PC, so these are the last states in the record files. A VM shown as running there already ended with a restart or a crash. See what it left with wintainer cleanup and delete it with -Execute (where the automatic delete is on, the next run deletes it).')
             }
+            if ($All -and $keptRows.Count) { & $keptTable }
         }
     }
     'mount' {
@@ -5019,6 +5247,14 @@ switch ($Command) {
         else { Say (L "화면: $target" "Screen: $target") }
     }
     'stop' {
+        # A kept VM named while none of its VMs runs: it is stopped already (every start of it left one more ended
+        # record of that name, which would otherwise read as "more than one VM matches").
+        $keptAsked = if ($Id) { Find-KeptVm $Id } else { $null }
+        if ($keptAsked -and -not @(Find-Workspace $Id @(Get-AllWorkspaces) | Where-Object { -not (Test-Ended ([string]$_.state)) -and [string]$_.state -ne 'NeedsReconcile' }).Count) {
+            Say (L "보관 VM '$($keptAsked.name)' 은(는) 이미 꺼져 있습니다(디스크 보관). 다시 켜기: $frontEnd start $($keptAsked.name)" "The kept VM '$($keptAsked.name)' is already stopped (its disk is kept). Start it again: $frontEnd start $($keptAsked.name)")
+            if ($Json) { ConvertTo-AsciiJson ([ordered]@{ ok = $true; kept = [string]$keptAsked.name; stopped = $true }) }
+            return
+        }
         $wid = Resolve-Id
         $shortId = $wid.Substring(0, [Math]::Min(12, $wid.Length))
         # No broker on this PC (it ends with the last VM, or with a restart): none of this root's VMs runs, and dbictl
@@ -5026,12 +5262,32 @@ switch ($Command) {
         if (Test-NoBroker) {
             Clear-FileCopies ''
             $lastRecord = Get-WorkspaceRecord $wid
+            # A kept VM a restart or a crash ended: its disk is kept, and the next start of it settles the record.
+            if ($lastRecord -and -not (Test-Ended ([string]$lastRecord.state)) -and $lastRecord.kept -and $lastRecord.kept.name) {
+                Say (L "보관 VM '$($lastRecord.kept.name)' 은(는) PC 재시작이나 비정상 종료로 이미 꺼졌습니다. 디스크는 남아 있습니다. 다시 켜기: $frontEnd start $($lastRecord.kept.name)" "The kept VM '$($lastRecord.kept.name)' already ended with a restart or a crash. Its disk is kept. Start it again: $frontEnd start $($lastRecord.kept.name)")
+                if ($Json) { ConvertTo-AsciiJson ([ordered]@{ ok = $true; vm = $wid; kept = [string]$lastRecord.kept.name; stopped = $true }) }
+                return
+            }
             if ($lastRecord -and (Test-Ended ([string]$lastRecord.state))) {
                 Say (L "VM $shortId 은(는) 이미 꺼져 있습니다(상태 $($lastRecord.state))." "VM $shortId is already stopped (state $($lastRecord.state)).")
                 return
             }
             if (-not $lastRecord) { throw (L "VM $wid 의 기록이 이 작업 폴더에 없습니다(wintainer ps -a 로 확인하세요)." "This work folder has no record of VM $wid (see wintainer ps -a).") }
             throw (L "VM $shortId 은(는) 기록상 $($lastRecord.state) 이지만 이 PC에 Wintainer 브로커가 없습니다(PC 재시작이나 비정상 종료로 이미 끝난 VM). 남은 디스크는 wintainer cleanup 으로 보고 -Execute 로 지웁니다(자동 삭제를 켠 PC는 다음 run 이 지웁니다)." "VM $shortId is recorded as $($lastRecord.state), but no Wintainer broker runs on this PC (the VM already ended with a restart or a crash). See what it left with wintainer cleanup and delete it with -Execute (where the automatic delete is on, the next run deletes it).")
+        }
+        # A kept VM: Windows in the VM is shut down first, so that what it wrote is on the disk that stays. The broker
+        # ends the workspace by itself once the VM is gone (cms_lifetime.hpp); the stop below then only confirms it,
+        # and ends the VM the hard way when the shutdown did not come within the wait (the disk stays either way: a
+        # VM ended without a guest shutdown started again in the lab, I-236).
+        $keptRecord = Get-State $wid
+        if ($keptRecord -and $keptRecord.kept -and [string]$keptRecord.state -eq 'Running') {
+            Say (L "보관 VM '$($keptRecord.kept.name)': VM 안의 Windows를 먼저 종료합니다(최대 60초)." "Kept VM '$($keptRecord.kept.name)': shutting Windows down inside the VM first (up to 60 s).")
+            $asked = try { Start-GuestProgram $wid 'C:\Windows\System32\shutdown.exe /s /f /t 0' 10 } catch { $null }
+            if ($asked -and $asked.Outcome -in 'started', 'unknown') {
+                $deadline = (Get-Date).AddSeconds(60)
+                do { Start-Sleep -Seconds 3; $after = Get-State $wid } while ($after -and [string]$after.state -eq 'Running' -and (Get-Date) -lt $deadline)
+                if ($after -and [string]$after.state -eq 'Running') { Say (L 'VM이 스스로 꺼지지 않아 바로 끕니다(디스크는 남습니다).' 'The VM did not shut down by itself, so it is ended now (the disk stays).') }
+            } else { Say (L 'VM 안에서 종료를 시작하지 못해 바로 끕니다(디스크는 남습니다).' 'The shutdown could not be started inside the VM, so the VM is ended now (the disk stays).') }
         }
         $stopped = Stop-Workspace $wid
         Clear-FileCopies ''
@@ -5074,7 +5330,50 @@ switch ($Command) {
             } catch { Say (L "레이어 자동 정리를 하지 못했습니다(VM은 꺼졌습니다): $($_.Exception.Message)" "The automatic layer cleanup did not run (the VM is stopped): $($_.Exception.Message)") }
         }
         if (-not $script:updateYielded) { Say (L '기본 레이어는 다음 start에서 재사용됩니다(Windows 빌드당 1개). 남은 흔적은 cleanup 으로 확인합니다.' 'The base layer is reused by the next run (one per Windows build). See what is left with wintainer images.') }
-        if ($Json) { ConvertTo-AsciiJson ([ordered]@{ ok = $true; vm = $wid; stopped = $true }) }
+        $keptStopped = if ($keptRecord -and $keptRecord.kept) { [string]$keptRecord.kept.name } else { '' }
+        if ($keptStopped) { Say (L "보관 VM '$keptStopped' 의 디스크는 남아 있습니다. 다시 켜기: $frontEnd start $keptStopped  /  지우기: $frontEnd rm $keptStopped" "The disk of the kept VM '$keptStopped' stays. Start it again: $frontEnd start $keptStopped  /  delete it: $frontEnd rm $keptStopped") }
+        if ($Json) {
+            $answer = [ordered]@{ ok = $true; vm = $wid; stopped = $true }
+            if ($keptStopped) { $answer.kept = $keptStopped }
+            ConvertTo-AsciiJson $answer
+        }
+    }
+    'rm' {
+        # rm <name>: a kept VM is deleted with its disk. It must be stopped (stop keeps the disk; rm is the one
+        # command that deletes it), and it is named exactly. The front end sends anything else to stop, as before.
+        $keptName = Get-KeptName $Id
+        $kept = if ($keptName) { Find-KeptVm $keptName } else { $null }
+        if ($script:keptUnknown) { throw (L '보관 VM 목록을 읽지 못했습니다. 잠시 뒤 다시 실행하세요.' 'The kept VMs could not be listed. Run this again in a moment.') }
+        if (-not $kept) { throw (L "'$Id' 이름의 보관 VM이 없습니다($frontEnd ps -a 로 확인하세요)." "There is no kept VM named '$Id' (see $frontEnd ps -a).") }
+        # The word must not also name a VM that runs (its own VM, or another one by the start of its id): that VM is
+        # stopped first, by a command that says stop. Records read from files (no broker) run nowhere.
+        $everyVm = @(Get-AllWorkspaces)
+        $runs = @(Find-Workspace $Id $everyVm | Where-Object { -not (Test-Ended ([string]$_.state)) -and [string]$_.state -ne 'NeedsReconcile' })
+        if ($runs.Count -and -not $script:workspacesFromFiles) {
+            throw (L "'$keptName' 은(는) 켜져 있는 VM의 이름(또는 ID 앞부분)이기도 합니다. 먼저 끄세요($frontEnd stop $keptName). 끄기만 하면 보관 VM의 디스크는 남고, 그 뒤의 rm 이 디스크를 지웁니다." "'$keptName' also names a VM that runs (by its name or the start of its ID). Stop it first ($frontEnd stop $keptName). A stop keeps the kept VM's disk; the rm after it deletes the disk.")
+        }
+        $arguments = @('workspace', 'kept-remove', '--root', $Root, '--name', $keptName)
+        if ($Trial) { $arguments += '--trial-unverified-build' }
+        try {
+            # What dbictl would do, first: nothing is deleted by this call.
+            $dry = Invoke-Dbictl ($arguments + '--dry-run')
+            if ($dry.Json -and [string]$dry.Json.error.code -eq 'kept_in_use') { throw (L "보관 VM '$keptName' 은(는) 켜져 있습니다. 먼저 끄세요($frontEnd stop $keptName)." "The kept VM '$keptName' runs. Stop it first ($frontEnd stop $keptName).") }
+            if (-not $dry.Json -or -not $dry.Json.ok) { throw (L "보관 VM '$keptName' 을 확인하지 못했습니다: $($dry.Text.Trim())" "The kept VM '$keptName' could not be checked: $($dry.Text.Trim())") }
+            $preview = $dry.Json.result
+            if ([string]$preview.storage -notin 'never_created', 'already_gone' -and -not $preview.would_remove) { throw (Get-KeptRemoveAdvice $keptName $preview) }
+            if ($preview.outcome.would_delete_storage -and -not $preview.outcome.delete_observed_on_this_build -and -not $Trial) {
+                throw (Get-KeptRemoveAdvice $keptName ([pscustomobject]@{ outcome = [pscustomobject]@{ reason = 'storage_delete_unverified' } }))
+            }
+            Say (L "보관 VM '$keptName' 과 그 디스크를 지웁니다(안의 파일과 설치한 프로그램이 사라집니다)." "Deleting the kept VM '$keptName' and its disk (the files and programs in it are gone after this).")
+            $done = Invoke-Dbictl ($arguments + '--confirm-delete-kept')
+            if (-not $done.Json -or -not $done.Json.ok) { throw (L "보관 VM '$keptName' 을 지우지 못했습니다: $($done.Text.Trim())" "The kept VM '$keptName' could not be removed: $($done.Text.Trim())") }
+            if (-not $done.Json.result.removed) { throw (Get-KeptRemoveAdvice $keptName $done.Json.result) }
+            Say (L "보관 VM '$keptName' 을 지웠습니다." "The kept VM '$keptName' is removed.")
+        } finally {
+            # kept-remove starts a broker when none runs: ended again when nothing else runs (it refuses otherwise).
+            $null = Invoke-Dbictl @('workspace', 'shutdown', '--root', $Root, '--confirm-stop')
+        }
+        if ($Json) { ConvertTo-AsciiJson ([ordered]@{ ok = $true; kept = $keptName; removed = $true }) }
     }
     'qualify' { Invoke-Qualify }
     'prepare' {

@@ -28,6 +28,18 @@ struct CmsLifetime {
     ULONGLONG startup_deadline_tick = 0;
 };
 
+// A kept VM (D-20261209-03), managed lifetimes only.
+//   keep: the storage this start creates is not deleted once its VM has run; a later start opens it again.
+//   reopen_id: start on that existing storage (CmsOpenStorage by id, the same client) instead of creating
+//              one. This start never deletes it. The caller has checked that it is this product's own
+//              storage on the layer it passes (assess_stale_storage). That no VM uses it is the manager's
+//              bookkeeping (a kept VM is given to one workspace at a time), not asked of the platform here.
+// Not together with kernel debugging: a debug configuration lives on the storage.
+struct CmsStorageChoice {
+    bool keep = false;
+    std::string reopen_id;
+};
+
 // start_activity (H-151): after create+map, boot the VM the way the platform does -
 // CmsCreateActivity(container, CmsActivityManagedWindowsVMDefault=31000) -> CmsStartActivityAsync ->
 // poll CmsHasContainerStarted. CmService then drives HcsCreateComputeSystem/HcsStartComputeSystem
@@ -60,7 +72,9 @@ Json probe_cms_create_container(const std::string& layer_id, int client_id,
                                 // Kernel debugging (D-20261104-05): a COM1 named pipe name (the service adds the \\.\pipe\ prefix)
                                 // set on the new storage before the VM exists, so this VM alone boots with
                                 // the kernel debugger on and gets that pipe. Empty = off. Managed only.
-                                const std::wstring& kernel_debug_pipe = {});
+                                const std::wstring& kernel_debug_pipe = {},
+                                // A kept VM: keep the new storage, or start on an existing one. Managed only.
+                                const CmsStorageChoice& storage_choice = {});
 
 // Hold an ALREADY-RUNNING container alive (P4-01 Option A). When session keys are baked into the layer,
 // booting it makes CmService run its own first-boot pipeline whose logged-in VM (WDAGUtilityAccount

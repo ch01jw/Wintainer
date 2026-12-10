@@ -267,6 +267,62 @@ PreparedImage prepare_image(const fs::path& root, std::stop_token stop, ULONGLON
                                 {"prepared_under_trial", trial_accepted}});
     return {built.record, image_key, host_key, trial_accepted};
 }
+// A kept VM starts on the image it was made on (D-20261209-03). That image must still be ready in this root,
+// carry the layer the kept VM recorded, and be of this PC's Windows build and edition; the plan of the current
+// host must permit execution, as for every start. Nothing is prepared or built here, and the image the current
+// plan would use need not be this one (lab 2026-12-10, I-236: a VM reopened on its storage ran while the root's
+// current image was another layer). What a Windows update does to a kept VM was not observed: the build check
+// refuses the start then.
+PreparedImage open_kept_image(const fs::path& root, std::stop_token stop, ULONGLONG deadline, const std::string& timeout_code,
+                              const Events& events, bool viewer, bool trial, const std::string& image_key,
+                              const std::string& layer_id) {
+    require_process_execution_context();
+    const auto check_budget = [&] {
+        if (stop.stop_requested()) throw Error("start_cancelled", "The start was cancelled before its next step");
+        if (GetTickCount64() >= deadline) throw Error(timeout_code, "The start's deadline elapsed before its next step");
+    };
+    check_budget();
+    const auto snapshot = inspect_host(stop, deadline, [&](const inspection::QueryResult& query) {
+        require_inspection_cleanup(query, events);
+    });
+    check_budget();
+    const auto plan = accept_trial(plan_image(snapshot, load_profile_set(executable_directory()), false,
+                                              load_contract_set(executable_directory())), trial);
+    if (!plan_permits(plan)) {
+        events({{"phase", "blocked"}, {"preparation", plan}});
+        throw Error("host_contract_unverified", "Starting is blocked by the current host profile/contract; inspect preparation.blockers");
+    }
+    const fs::path windows = wide(snapshot.at("windows_directory").get<std::string>());
+    const auto assets = image::automation_inputs(windows, executable_directory(), viewer);
+    const auto payload = payload_manifest(executable_directory()).at("sha256").get<std::string>();
+    require_execution_scope(plan, assets, viewer, payload);
+    const auto identity = prepare_high_execution_context();
+    events({{"phase", "execution_context_ready"}, {"identity", identity}});
+    if (!valid_image_key(image_key) || !valid_id(layer_id))
+        throw Error("kept_record_incomplete", "This kept VM's record does not name its image; remove the kept VM");
+    const auto directory = root / L"images" / wide(image_key);
+    const auto attributes = GetFileAttributesW(directory.c_str());
+    if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT))
+        throw Error("unsafe_image_cache", "Image cache cannot be a reparse point");
+    if (attributes == INVALID_FILE_ATTRIBUTES)
+        throw Error("kept_image_missing", "The image this kept VM was made on is no longer in this work folder; remove the kept VM");
+    require_image_not_retiring(directory);
+    auto cached = read_image_cache(directory, image_key);
+    if (!cached)
+        throw Error("kept_image_missing", "The image this kept VM was made on is not ready in this work folder; remove the kept VM");
+    if (canonical_guid(cached->layer_id) != layer_id)
+        throw Error("kept_image_changed", "The image this kept VM was made on now has another layer; remove the kept VM");
+    const auto build = std::to_string(snapshot["os"].at("build").get<uint32_t>()) + "." +
+                       std::to_string(snapshot["os"].at("ubr").get<uint32_t>());
+    if (cached->host_build != build || cached->host_edition != snapshot.at("os").at("edition").get<std::string>())
+        throw Error("kept_image_other_build", "This kept VM was made on Windows build " + cached->host_build +
+                    " and this PC now runs " + build + "; it cannot be started (remove the kept VM)");
+    check_budget();
+    // The record gets its image key (reconcile binds a record to its image by it). Nothing is being prepared, so
+    // this is not an open image preparation.
+    events({{"phase", "kept_image_opened"}, {"image_key", image_key}, {"image_cache_directory", path_utf8(directory)}});
+    return {std::move(*cached), image_key, plan.at("image_key").get<std::string>(), !plan.value("can_execute", false)};
+}
 }
 Runner native_runner(const fs::path& root) {
     auto preparation = std::make_shared<Preparation>();
@@ -292,6 +348,15 @@ Runner native_runner(const fs::path& root) {
                 throw Error(timeout_code, timeout_code == "preparation_timeout" ? "Image preparation exceeded its deadline"
                                                                                 : "The workspace startup deadline elapsed");
         };
+        // A kept VM (D-20261209-03). keep: the storage this start makes stays when its VM, having run, ends.
+        // kept: {storage_id, layer_id, image_key} of a kept VM this start opens again (set by the manager from
+        // its own record of that VM, never from a client's request).
+        const bool keep = request.value("keep", false);
+        const bool reopening = request.contains("kept") && request["kept"].is_object();
+        const auto kept_field = [&](const char* key) {
+            return reopening && request["kept"].contains(key) && request["kept"][key].is_string()
+                ? request["kept"][key].get<std::string>() : std::string();
+        };
         PreparedImage prepared;
         {
             std::unique_lock lock(preparation->mutex, std::defer_lock);
@@ -301,9 +366,15 @@ Runner native_runner(const fs::path& root) {
             }
             if (stop.stop_requested()) return {{"cleaned_up", true}, {"cancelled_before_create", true}, {"runtime_creation", "not_attempted"}};
             expired();
-            try { prepared = prepare_image(root, stop, deadline, timeout_code, events, request.value("viewer", false),
-                                           request.value("trial_unverified_build", false),
-                                           request.value("allow_extra_image", false)); }
+            try {
+                prepared = reopening
+                    ? open_kept_image(root, stop, deadline, timeout_code, events, request.value("viewer", false),
+                                      request.value("trial_unverified_build", false), kept_field("image_key"),
+                                      kept_field("layer_id"))
+                    : prepare_image(root, stop, deadline, timeout_code, events, request.value("viewer", false),
+                                    request.value("trial_unverified_build", false),
+                                    request.value("allow_extra_image", false));
+            }
             catch (const Error& error) {
                 if (error.code() == "start_cancelled" && stop.stop_requested())
                     return {{"cleaned_up", true}, {"cancelled_before_create", true}, {"runtime_creation", "not_attempted"}};
@@ -333,9 +404,13 @@ Runner native_runner(const fs::path& root) {
         const auto current_assets = image::automation_inputs(
             wide(current.at("windows_directory").get<std::string>()), executable_directory(), request.value("viewer", false));
         const auto current_payload = payload_manifest(executable_directory()).at("sha256").get<std::string>();
+        // A kept VM's own image need not be the one the current plan would use (open_kept_image); the host, its
+        // build and its edition must still be what that image was made for.
+        const bool current_image =
+            execution_image_key(pre_boot, current_assets, request.value("viewer", false), current_payload) == prepared.key ||
+            legacy_execution_image_key(pre_boot, current_assets, request.value("viewer", false), current_payload) == prepared.key;
         if (!plan_permits(pre_boot) || pre_boot.at("image_key") != prepared.host_key ||
-            (execution_image_key(pre_boot, current_assets, request.value("viewer", false), current_payload) != prepared.key &&
-             legacy_execution_image_key(pre_boot, current_assets, request.value("viewer", false), current_payload) != prepared.key) ||
+            (!reopening && !current_image) ||
             image_record.host_build != build ||
             image_record.host_edition != current["os"].value("edition", "")) {
             events({{"phase", "blocked"}, {"preparation", pre_boot}});
@@ -368,6 +443,25 @@ Runner native_runner(const fs::path& root) {
             throw Error("invalid_request", "Invalid kernel debug pipe name");
         if (!kernel_debug_pipe.empty() && !runtime::kernel_debug_available())
             throw Error("kernel_debug_unavailable", "This Windows build has no per-VM kernel debug configuration");
+        // A kept VM's storage, checked before "creating" so that a refusal leaves nothing to reconcile: it must be
+        // registered, this product's own (client 32) on this image's layer, with nothing built on it.
+        runtime::CmsStorageChoice storage_choice;
+        storage_choice.keep = keep || reopening;
+        if (storage_choice.keep && !kernel_debug_pipe.empty())
+            throw Error("invalid_request", "A kept VM cannot be started with kernel debugging");
+        if (reopening) {
+            const auto kept_storage = kept_field("storage_id");
+            if (!valid_id(kept_storage))
+                throw Error("kept_record_incomplete", "This kept VM's record does not name its disk; remove the kept VM");
+            const auto assessment = assess_stale_storage(read_service_state(), kept_storage, canonical_guid(image_record.layer_id));
+            if (!assessment.value("present", false))
+                throw Error("kept_storage_missing", "This kept VM's disk is no longer registered with Windows; remove the kept VM");
+            if (!assessment.at("refusals").empty())
+                throw Error("kept_storage_unusable", "This kept VM's disk is not in the state it was left in (" +
+                            assessment["refusals"].front().get<std::string>() + ")");
+            storage_choice.reopen_id = kept_storage;
+            events({{"phase", "kept_storage_checked"}, {"kept_image_current", current_image}});
+        }
         runtime::CmsLifetime lifetime;
         lifetime.stop = stop;
         lifetime.startup_timeout_ms = request.at("startup_timeout_ms").get<unsigned>();
@@ -438,7 +532,7 @@ Runner native_runner(const fs::path& root) {
                     events(attached);
                 }
                 events(event);
-            }, &lifetime, egress, kernel_debug_pipe);
+            }, &lifetime, egress, kernel_debug_pipe, storage_choice);
         if (result.value("cleaned_up", false) &&
             (result.value("container_created", false) || result.value("container_maybe_created", false))) {
             // The termination HRESULT is not the final observation. Verify only

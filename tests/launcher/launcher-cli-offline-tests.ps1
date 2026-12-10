@@ -268,6 +268,72 @@ $c = ConvertFrom-CliArgs @('ps', '-a', '-q'); Check ($c.Command -eq 'ps' -and $c
 $c = ConvertFrom-CliArgs @('ls'); Check ($c.Command -eq 'ps') 'ls is ps'
 $c = ConvertFrom-CliArgs @('stop', 'a', 'b'); Check ($c.Command -eq 'stop' -and ($c.Targets -join ',') -eq 'a,b') 'stop several VMs'
 $c = ConvertFrom-CliArgs @('rm', 'a'); Check ($c.Command -eq 'stop' -and $c.Targets[0] -eq 'a') 'rm is stop'
+# Kept VMs (D-20261209-03): run --keep --name makes one, start <name> runs it again, rm <name> deletes it.
+$c = ConvertFrom-CliArgs @('run', '--keep', '--name', 'dev', '-d')
+Check ($c.Command -eq 'start' -and $c.Named.Keep -eq $true -and $c.Named.Name -eq 'dev' -and -not $c.Named.ContainsKey('Resume')) 'run --keep --name: a new kept VM'
+Check ((Throws { ConvertFrom-CliArgs @('run', '--keep') }) -match '--name' -and (Throws { ConvertFrom-CliArgs @('stop', '--keep', 'a') }) -match 'run') '--keep needs --name and belongs to run'
+$c = ConvertFrom-CliArgs @('start', 'dev', '-m', '8g')
+Check ($c.Command -eq 'start' -and $c.Named.Resume -eq 'dev' -and $c.Named.MemoryMb -eq 8192 -and -not $c.Targets.Count -and -not $c.Named.ContainsKey('Keep')) "start <name>: the kept VM of that name, with this start's options"
+$c = ConvertFrom-CliArgs @('start'); Check ($c.Command -eq 'start' -and -not $c.Named.ContainsKey('Resume')) 'start alone is run, as before'
+Check ((Throws { ConvertFrom-CliArgs @('start', 'dev', '--name', 'x') }) -match '--name' -and (Throws { ConvertFrom-CliArgs @('start', 'a', 'b') }) -ne '' -and (Throws { ConvertFrom-CliArgs @('run', 'dev') }) -ne '') 'start takes one name and no --name; run takes none'
+$c = ConvertFrom-CliArgs @('rm', 'dev'); $s = ConvertFrom-CliArgs @('stop', 'dev')
+Check ($c.Command -eq 'stop' -and $c.Remove -eq $true -and $s.Remove -eq $false -and (ConvertFrom-CliArgs @('kill', 'dev')).Remove -eq $false) 'rm is marked: only rm deletes a kept VM, stop and kill never do'
+. ([scriptblock]::Create((Get-FunctionText $front 'Test-KeptVmName')))
+. ([scriptblock]::Create((Get-FunctionText $corePath 'Get-KeptName', 'Get-KeptStateText', 'Get-KeptPins', 'Test-KeptPinned')))
+$keptArea = [IO.Path]::GetFullPath((Join-Path $(if ($env:DBI_TEST_OUTPUT) { $env:DBI_TEST_OUTPUT } else { Join-Path $PSScriptRoot '..\..\tmp\test-output' }) ('cli-kept-' + [guid]::NewGuid().ToString('N').Substring(0, 8))))
+New-Item -ItemType Directory -Force -Path (Join-Path $keptArea 'kept\vm-folder.json') | Out-Null
+[IO.File]::WriteAllText((Join-Path $keptArea 'kept\vm-dev.json'), (@{ kind = 'dbi.kept-vm'; name = 'dev'; state = 'stopped'; image_key = ('a' * 64) } | ConvertTo-Json))
+Check ((Test-KeptVmName 'dev' $keptArea) -and (Test-KeptVmName ' Dev ' $keptArea) -and -not (Test-KeptVmName 'web' $keptArea) -and -not (Test-KeptVmName 'folder' $keptArea) -and
+       -not (Test-KeptVmName '..\kept\vm-dev' $keptArea) -and -not (Test-KeptVmName 'a b' $keptArea) -and -not (Test-KeptVmName '' $keptArea) -and
+       -not (Test-KeptVmName 'dev' (Join-Path $keptArea 'none'))) "rm deletes a kept VM only for a word that is exactly a kept VM's name with a record file"
+Check ((Get-KeptName ' Dev ') -ceq 'dev' -and (Get-KeptName ('a' * 32)) -and $null -eq (Get-KeptName ('a' * 33)) -and $null -eq (Get-KeptName '-dev') -and $null -eq (Get-KeptName 'a b') -and
+       $null -eq (Get-KeptName '..') -and $null -eq (Get-KeptName '')) "a kept VM's name: 1 to 32 of a-z, 0-9, - and _, lower case"
+Check ((Get-KeptStateText ([pscustomobject]@{ state = 'stopped' })) -match '보관' -and (Get-KeptStateText ([pscustomobject]@{ state = 'lost' })) -match 'rm' -and
+       (Get-KeptStateText ([pscustomobject]@{ name = 'x'; error = 'invalid_record' })) -match 'invalid_record') 'the kept VM states in words'
+$savedRoot = $Root; $Root = $keptArea
+$pins = Get-KeptPins
+Check ($pins.Rows.Count -eq 1 -and $pins.Names[0] -eq 'dev' -and $pins.Keys[0] -eq ('a' * 64) -and -not $pins.Unknown -and (Test-KeptPinned $pins ('a' * 64)) -and -not (Test-KeptPinned $pins ('b' * 64))) 'a kept VM holds the image its record names, and no other'
+[IO.File]::WriteAllText((Join-Path $keptArea 'kept\vm-bad.json'), '{ not json')
+$pins = Get-KeptPins
+Check ($pins.Rows.Count -eq 2 -and $pins.Unknown -and (Test-KeptPinned $pins ('b' * 64)) -and @($pins.Rows | Where-Object { $_.Name -eq 'bad' -and -not $_.Readable }).Count -eq 1) 'a kept record that cannot be read holds every image'
+$Root = Join-Path $keptArea 'none'
+Check (-not (Get-KeptPins).Rows.Count -and -not (Test-KeptPinned (Get-KeptPins) ('a' * 64)) -and -not (Test-KeptPinned $null ('a' * 64))) 'no kept VM: nothing is held'
+$Root = $savedRoot
+Remove-Item -LiteralPath $keptArea -Recurse -Force
+# The kept VM list: from the broker as it is; from the record files (no broker) a VM that "runs" was cut off.
+. ([scriptblock]::Create((Get-FunctionText $corePath 'Get-KeptVms', 'Find-KeptVm')))
+$script:keptAnswer = $null
+function Invoke-Dbictl([string[]]$arguments) { $script:keptCall = $arguments -join ' '; return [pscustomobject]@{ Code = 0; Text = ''; Json = $script:keptAnswer } }
+$rowsOf = { param($broker) $rows = '[{"name":"dev","state":"running"},{"name":"new","state":"creating"},{"name":"old","state":"stopped"},{"name":"bad","error":"invalid_record"}]' | ConvertFrom-Json
+    $result = [pscustomobject]@{ kept = $rows }; if ($null -ne $broker) { $result | Add-Member -NotePropertyName broker -NotePropertyValue $broker }
+    [pscustomobject]@{ ok = $true; result = $result } }
+$script:keptAnswer = & $rowsOf $null
+$k = @(Get-KeptVms)
+Check ($script:keptCall -eq "workspace kept --root $Root" -and $k.Count -eq 4 -and (Find-KeptVm 'dev').state -eq 'running' -and (Find-KeptVm ' DEV ').name -eq 'dev' -and
+       (Find-KeptVm 'bad').error -eq 'invalid_record' -and $null -eq (Find-KeptVm 'web') -and -not $script:keptUnknown) 'the kept VMs as the broker lists them, found by name'
+$script:keptAnswer = & $rowsOf $false
+Check ((Find-KeptVm 'dev').state -eq 'needs_reconcile' -and (Find-KeptVm 'new').state -eq 'needs_reconcile' -and (Find-KeptVm 'old').state -eq 'stopped') 'without a broker a kept VM that "runs" was cut off: listed so, and the next start settles it'
+$script:keptAnswer = [pscustomobject]@{ ok = $false }
+Check (-not @(Get-KeptVms).Count -and $script:keptUnknown -and $null -eq (Find-KeptVm 'dev') -and $script:keptUnknown) 'a list that cannot be read is said to be unknown, not empty'
+Remove-Item function:Invoke-Dbictl
+# The self-test's own VM (a start on a PC or package that is not checked yet qualifies first) is never the kept VM
+# that start asked for and does not carry its name; what the start asked for is back afterwards (lab 2026-12-10).
+. ([scriptblock]::Create((Get-FunctionText $corePath 'Start-SelfTestWorkspace')))
+function Start-Workspace([switch]$KeepStaleDisks) { $script:selfTestSaw = "keep=$($script:keepAs) resume=$($script:resumeKept) name=$Name stale=$([bool]$KeepStaleDisks)"; return [pscustomobject]@{ Id = 'w1' } }
+$Name = 'dev'; $script:keepAs = 'dev'; $script:resumeKept = $null
+$w = Start-SelfTestWorkspace
+Check ($w.Id -eq 'w1' -and $script:selfTestSaw -eq 'keep= resume= name= stale=True' -and $script:keepAs -eq 'dev' -and $null -eq $script:resumeKept -and $Name -eq 'dev') 'the self-test before a new kept VM starts a plain VM of its own, and the kept VM is asked for afterwards'
+$script:keepAs = $null; $script:resumeKept = 'dev'
+$null = Start-SelfTestWorkspace
+Check ($script:selfTestSaw -eq 'keep= resume= name= stale=True' -and $script:resumeKept -eq 'dev' -and $null -eq $script:keepAs) 'the self-test before a kept VM starts again does not run on that kept VM''s disk'
+$script:resumeKept = $null; $Name = 'web'
+$null = Start-SelfTestWorkspace
+Check ($script:selfTestSaw -eq 'keep= resume= name=web stale=True') 'a plain start''s name goes to the self-test''s VM as before'
+function Start-Workspace([switch]$KeepStaleDisks) { throw 'start failed' }
+$script:keepAs = 'dev'; $Name = 'dev'
+Check ((Throws { Start-SelfTestWorkspace }) -match 'start failed' -and $script:keepAs -eq 'dev') 'a self-test that fails leaves what the start asked for'
+$script:keepAs = $null; $Name = $null
+Remove-Item function:Start-Workspace
 $c = ConvertFrom-CliArgs @('stop'); Check ($c.Command -eq 'stop' -and -not $c.Targets.Count) 'stop alone: the last VM'
 $c = ConvertFrom-CliArgs @('exec', 'web', 'ping', '-n', '1', 'host one')
 Check ($c.Command -eq 'exec' -and $c.Targets[0] -eq 'web' -and $c.Named.Exe -eq 'ping -n 1 "host one"' -and -not $c.Named.Tail -and -not $c.Named.ExecMode) 'exec: after the VM everything is the program (its -n is not ours)'

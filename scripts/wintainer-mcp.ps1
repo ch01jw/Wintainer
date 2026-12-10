@@ -21,6 +21,9 @@
   -MaxVms         vm_run starts no VM while this many already run (default 4, 1 to 64).
   -MaxMemoryGb    The most memory vm_run gives one VM (default 128, 1 to 128). Below 4, a VM whose caller names no
                   memory gets this much instead of the command line's 4 GB.
+  -AllowKeptRemove  Offers vm_remove, which deletes a kept VM together with its disk (what was installed and
+                  written in it is gone). Without this switch the AI tool can make, stop and start kept VMs but
+                  never delete one: a person does that with the command line (rm NAME).
   -ExecDefaultSeconds  How long a program run by vm_exec may take when the caller names no time (default 120).
   -ExecMaxSeconds      The longest time a caller may ask vm_exec for (default 3600, up to 86400).
   Time limits: after this many seconds the server ends the tool's command line and answers that it did (the VM,
@@ -51,13 +54,14 @@ param(
     [ValidateRange(10, 86400)][int]$ScreenshotLimitSeconds = 300,
     [ValidateRange(10, 86400)][int]$MountLimitSeconds = 300,
     [ValidateRange(5, 86400)][int]$ToolLimitSeconds = 120,
+    [switch]$AllowKeptRemove,
     # The command line this server runs (tests put a stand-in here).
     [string]$Launcher
 )
 $ErrorActionPreference = 'Stop'
 if (-not $Launcher) { $Launcher = Join-Path $PSScriptRoot 'wintainer.ps1' }
 $serverName = 'wintainer'
-$serverVersion = '0.5.0'
+$serverVersion = '0.6.0'
 $protocols = '2025-06-18', '2025-03-26', '2024-11-05'
 $utf8 = New-Object Text.UTF8Encoding($false)
 $stdin = New-Object IO.StreamReader([Console]::OpenStandardInput(), $utf8)
@@ -81,6 +85,8 @@ if ($ExecDefaultSeconds -gt $ExecMaxSeconds) {
 }
 # The memory of a VM whose caller names none: the command line's own 4 GB, or the most this server gives when less.
 $defaultMemoryGb = [Math]::Min(4, $MaxMemoryGb)
+# The screen of a VM whose caller names no size (vm_run and vm_start).
+$defaultResolution = '1280x800'
 # This server's own stdin, stdout and stderr are its line to the AI tool. A process it starts gets pipes of its own,
 # but Windows would hand it these three as well (they can be inherited), and from there to whatever that process
 # leaves running (a helper of a VM): the AI tool could then wait on a pipe long after this server has ended. So the
@@ -442,6 +448,60 @@ function Get-IntArg($arguments, [string]$name, [bool]$required, [int]$minimum, [
     if (-not [int]::TryParse(([string]$value), [ref]$number) -or $number -lt $minimum -or $number -gt $maximum) { throw "$name must be a whole number from $minimum to $maximum" }
     return $number
 }
+# A kept VM's name, by the command line's own rule.
+function Get-KeptNameArg($arguments) {
+    $name = [string](Get-RequiredArg $arguments 'name')
+    if ($name -cnotmatch '^[a-z0-9][a-z0-9_-]{0,31}$') { throw "A kept VM's name is 1 to 32 of a-z, 0-9, '-' and '_' and starts with a letter or a digit: $name" }
+    return $name
+}
+# What vm_run and vm_start share, as words for the command line (emitted one by one: collect with @()).
+function Get-StartWords($a) {
+    $words = @()
+    $memory = Get-IntArg $a 'memory_gb' $false 1 $script:MaxMemoryGb
+    # No word from the caller: the command line's own 4 GB, unless this server gives less than that.
+    if (-not $memory -and $script:MaxMemoryGb -lt 4) { $memory = $script:MaxMemoryGb }
+    if ($memory) { $words += @('-m', "${memory}g") }
+    $size = Get-Arg $a 'resolution'
+    # A readable default when the caller gives none; the VM's own default is 640x480, too small for most agents.
+    # A size is set after the logged-on desktop, so the command line then answers once that desktop is ready.
+    if (-not $size) { $size = $script:defaultResolution }
+    if ([string]$size -notmatch '^[0-9]{3,4}x[0-9]{3,4}$') { throw 'resolution looks like 1920x1080' }
+    $words += @('--resolution', [string]$size)
+    $wantDesktop = ((Get-Arg $a 'desktop' $true) -ne $false)
+    if (-not $wantDesktop) { $words += '--no-desktop' }
+    if ((Get-Arg $a 'wait_desktop' $false) -eq $true) {
+        if (-not $wantDesktop) { throw 'wait_desktop needs a desktop (desktop: false asks for none).' }
+        $words += '--wait-desktop'
+    }
+    $allow = @(Get-Arg $a 'network_allow' @() | Where-Object { $_ } | ForEach-Object { [string]$_ })
+    foreach ($site in $allow) {
+        if ($site -notmatch '^[A-Za-z0-9*][A-Za-z0-9.*-]{0,252}(:\d{1,5})?$') { throw "network_allow takes host names such as github.com or *.example.org (optionally :port): $site" }
+    }
+    if ($allow.Count) { $words += @('--network', 'proxy', '--allow', ($allow -join ',')) }
+    foreach ($mount in @(Get-Arg $a 'mounts' @())) {
+        if (-not $mount) { continue }
+        $path = Resolve-HostPath ([string]$mount.path)
+        $words += @('-v', $(if ($mount.writable -eq $true) { "${path}:rw" } else { $path }))
+    }
+    $words
+}
+# No more VMs than this server was allowed (each takes memory of this PC).
+function Assert-VmRoom {
+    $listed = Invoke-Launcher @('ps', '--json') $null $script:ToolLimitSeconds
+    if (-not $listed.Json -or -not $listed.Json.ok) { throw 'The running VMs could not be counted, so no new VM is started (-MaxVms). Try vm_list.' }
+    if (@($listed.Json.vms).Count -ge $script:MaxVms) {
+        throw "$(@($listed.Json.vms).Count) VM(s) already run and this server starts no more than $($script:MaxVms) (-MaxVms). Stop one first."
+    }
+}
+# The answer of a start. The VM runs while its desktop logon goes on: said in words too, so that the caller does not
+# take the first screenshot for the desktop.
+function ConvertTo-StartResult($run) {
+    $result = ConvertTo-ToolResult $run
+    if ($run.Json -and $run.Json.ok -and [string]$run.Json.desktop -eq 'preparing') {
+        $result.content += (New-Text 'The VM runs and vm_exec works now. Its logged-on desktop is still being prepared (up to a minute): until it is there, vm_screenshot shows the windows drawn together and says so. To get the answer only when the desktop is ready, start a VM with wait_desktop: true.')
+    }
+    return $result
+}
 
 # ---- the tools ----
 $vmProperty = [ordered]@{ type = 'string'; description = 'The VM: its name, or the first characters (3 or more) of its ID, as vm_list shows them.' }
@@ -451,21 +511,29 @@ function New-Tool([string]$name, [string]$description, $properties, [string[]]$r
                        inputSchema = [ordered]@{ type = 'object'; properties = $properties; required = @($required) }
                        annotations = [ordered]@{ readOnlyHint = $readOnly } }
 }
+$memoryProperty = [ordered]@{ type = 'integer'; description = "Memory in GB (default $defaultMemoryGb, at most $MaxMemoryGb)." }
+$resolutionProperty = [ordered]@{ type = 'string'; description = "Screen size, for example 1920x1080 (default $defaultResolution). The size is set after the logged-on desktop is ready, so the answer waits for that desktop." }
+$desktopProperty = [ordered]@{ type = 'boolean'; description = 'Log on a real desktop (default true). false: no desktop; programs still run and their windows can be captured one by one.' }
+$waitDesktopProperty = [ordered]@{ type = 'boolean'; description = "Answer only when the logged-on desktop is ready (up to a minute later). A screen size, and $defaultResolution is the default, already makes the answer wait for the desktop, since the size is set after it." }
+$allowProperty = [ordered]@{ type = 'array'; items = [ordered]@{ type = 'string' }; description = 'Host names the VM may reach over HTTPS through a filtering proxy (for example github.com, *.example.org). Without it the VM has no network.' }
+$mountsProperty = [ordered]@{ type = 'array'; description = 'Folders or files of the host to show on the VM desktop (only inside the folders this server was allowed).'
+                              items = [ordered]@{ type = 'object'; properties = [ordered]@{ path = [ordered]@{ type = 'string' }; writable = [ordered]@{ type = 'boolean' } }; required = @('path') } }
 $tools = @(
-    (New-Tool 'vm_list' 'List the Wintainer VMs on this PC (isolated Windows desktops). Returns id, name, state and whether the VM holds the logged-on desktop.' ([ordered]@{
+    (New-Tool 'vm_list' 'List the Wintainer VMs on this PC (isolated Windows desktops). Returns id, name, state and whether the VM holds the logged-on desktop. The kept VMs (made with keep: true) are listed under kept with their state, whether they run or not.' ([ordered]@{
         all = [ordered]@{ type = 'boolean'; description = 'Also list VMs that have stopped.' } }) @() $true),
-    (New-Tool 'vm_run' ("Start a new Windows VM (about half a minute; the first one on a PC or after a Windows update prepares an image and takes several minutes). The VM is an isolated copy of this PC's Windows without its apps or files, with no network unless network_allow is given. No window is opened on the host. One VM at a time can hold a real logged-on desktop. " +
-        "The answer comes when the VM runs, and vm_exec works at once; its 'desktop' says how far the logged-on desktop is: ready, preparing (the logon goes on for up to a minute more; until then vm_screenshot shows the windows drawn together), skipped (another VM holds the desktop), unavailable, failed, or none. " +
+    (New-Tool 'vm_run' ("Start a new Windows VM (about a minute; the first one on a PC or after a Windows update prepares an image and takes several minutes). The VM is an isolated copy of this PC's Windows without its apps or files, with no network unless network_allow is given. No window is opened on the host. One VM at a time can hold a real logged-on desktop. " +
+        "The screen is $defaultResolution unless resolution names another size. The answer comes when the VM runs with its logged-on desktop and its screen size, and vm_exec works then; its 'desktop' says how the logged-on desktop went: ready, preparing (the logon goes on for up to a minute more; until then vm_screenshot shows the windows drawn together), skipped (another VM holds the desktop), unavailable, failed, or none. " +
         "This server starts no more than $MaxVms VM(s) at a time.") ([ordered]@{
         name = [ordered]@{ type = 'string'; description = 'A name for the VM (up to 64 characters).' }
-        memory_gb = [ordered]@{ type = 'integer'; description = "Memory in GB (default $defaultMemoryGb, at most $MaxMemoryGb)." }
-        resolution = [ordered]@{ type = 'string'; description = 'Screen size, for example 1920x1080.' }
-        desktop = [ordered]@{ type = 'boolean'; description = 'Log on a real desktop (default true). false: no desktop; programs still run and their windows can be captured one by one.' }
-        wait_desktop = [ordered]@{ type = 'boolean'; description = 'Answer only when the logged-on desktop is ready (up to a minute later). Default false: the answer comes as soon as the VM runs.' }
-        network_allow = [ordered]@{ type = 'array'; items = [ordered]@{ type = 'string' }; description = 'Host names the VM may reach over HTTPS through a filtering proxy (for example github.com, *.example.org). Without it the VM has no network.' }
-        mounts = [ordered]@{ type = 'array'; description = 'Folders or files of the host to show on the VM desktop (only inside the folders this server was allowed).'
-                             items = [ordered]@{ type = 'object'; properties = [ordered]@{ path = [ordered]@{ type = 'string' }; writable = [ordered]@{ type = 'boolean' } }; required = @('path') } } }) @()),
-    (New-Tool 'vm_stop' 'Stop a VM. Everything inside it is discarded.' ([ordered]@{ vm = $vmProperty }) @('vm')),
+        keep = [ordered]@{ type = 'boolean'; description = "Keep this VM's disk when it stops, so that vm_start runs it again with the programs installed and the files written in it. Needs name (1 to 32 of a-z, 0-9, '-' and '_'). Default false: everything in the VM is discarded when it stops." }
+        memory_gb = $memoryProperty; resolution = $resolutionProperty; desktop = $desktopProperty; wait_desktop = $waitDesktopProperty
+        network_allow = $allowProperty; mounts = $mountsProperty }) @()),
+    (New-Tool 'vm_start' ("Start a kept VM again: one that vm_run made with keep: true and that has stopped (vm_list shows the kept VMs under kept). It runs on its own disk, so what was installed and written in it is there. It takes about as long as vm_run and answers the same way. " +
+        "A kept VM is one VM, not a template: it runs once at a time, and only on the Windows build it was made on. This server starts no more than $MaxVms VM(s) at a time.") ([ordered]@{
+        name = [ordered]@{ type = 'string'; description = "The kept VM's name, as vm_list shows it under kept." }
+        memory_gb = $memoryProperty; resolution = $resolutionProperty; desktop = $desktopProperty; wait_desktop = $waitDesktopProperty
+        network_allow = $allowProperty; mounts = $mountsProperty }) @('name')),
+    (New-Tool 'vm_stop' 'Stop a VM. Everything inside it is discarded, unless it is a kept VM (made with keep: true): that one is shut down and keeps its disk, and vm_start runs it again.' ([ordered]@{ vm = $vmProperty }) @('vm')),
     (New-Tool 'vm_exec' 'Run a program inside a VM as SYSTEM and return its exit code, stdout and stderr. A console program is waited for. A window program (GUI) is only started unless wait is true. The command is a Windows command line; for shell syntax use cmd.exe /c "..." or powershell -Command "...". The VM image has no Notepad or other store apps.' ([ordered]@{
         vm = $vmProperty
         command = [ordered]@{ type = 'string'; description = 'The command line, for example: cmd.exe /c dir C:\Users\Public' }
@@ -503,6 +571,11 @@ $tools = @(
     (New-Tool 'vm_mount' 'Show a folder or file of the host on the desktop of a running VM (read-only unless writable). The path must lie inside a folder this server was allowed to use.' ([ordered]@{
         vm = $vmProperty; path = [ordered]@{ type = 'string' }; writable = [ordered]@{ type = 'boolean' } }) @('vm', 'path'))
 )
+# Deleting a kept VM's disk cannot be undone: offered only when the person who registered this server said so.
+if ($AllowKeptRemove) {
+    $tools += , (New-Tool 'vm_remove' 'Delete a kept VM together with its disk: the programs installed and the files written in it are gone and cannot be brought back. The kept VM must be stopped first (vm_stop). Only a kept VM can be removed (vm_list shows them under kept).' ([ordered]@{
+        name = [ordered]@{ type = 'string'; description = "The kept VM's name, as vm_list shows it under kept." } }) @('name'))
+}
 
 # One tool call: the words for the command line, the run, the result.
 function Invoke-Tool([string]$name, $a, [scriptblock]$onProgress) {
@@ -514,50 +587,37 @@ function Invoke-Tool([string]$name, $a, [scriptblock]$onProgress) {
         }
         'vm_run' {
             $words = @('run', '--json', '-d')
-            $vmName = Get-Arg $a 'name'
-            if ($vmName) {
-                $vmName = [string]$vmName
-                if ($vmName.Length -gt 64 -or $vmName.StartsWith('-') -or $vmName -match '[\x00-\x1f\\/:*?"<>|]' -or $vmName.Trim() -ne $vmName) {
-                    throw "name is a name for the new VM (no leading '-', no \ / : * ? "" < > |): $vmName"
+            if ((Get-Arg $a 'keep' $false) -eq $true) {
+                # A kept VM is found again by its name, so it has one, by the kept VMs' own rule.
+                $words += @('--keep', '--name', (Get-KeptNameArg $a))
+            } else {
+                $vmName = Get-Arg $a 'name'
+                if ($vmName) {
+                    $vmName = [string]$vmName
+                    if ($vmName.Length -gt 64 -or $vmName.StartsWith('-') -or $vmName -match '[\x00-\x1f\\/:*?"<>|]' -or $vmName.Trim() -ne $vmName) {
+                        throw "name is a name for the new VM (no leading '-', no \ / : * ? "" < > |): $vmName"
+                    }
+                    $words += @('--name', $vmName)
                 }
-                $words += @('--name', $vmName)
             }
-            $memory = Get-IntArg $a 'memory_gb' $false 1 $script:MaxMemoryGb
-            # No word from the caller: the command line's own 4 GB, unless this server gives less than that.
-            if (-not $memory -and $script:MaxMemoryGb -lt 4) { $memory = $script:MaxMemoryGb }
-            if ($memory) { $words += @('-m', "${memory}g") }
-            $size = Get-Arg $a 'resolution'
-            if ($size) { if ([string]$size -notmatch '^[0-9]{3,4}x[0-9]{3,4}$') { throw 'resolution looks like 1920x1080' }; $words += @('--resolution', [string]$size) }
-            $wantDesktop = ((Get-Arg $a 'desktop' $true) -ne $false)
-            if (-not $wantDesktop) { $words += '--no-desktop' }
-            if ((Get-Arg $a 'wait_desktop' $false) -eq $true) {
-                if (-not $wantDesktop) { throw 'wait_desktop needs a desktop (desktop: false asks for none).' }
-                $words += '--wait-desktop'
-            }
-            $allow = @(Get-Arg $a 'network_allow' @() | Where-Object { $_ } | ForEach-Object { [string]$_ })
-            foreach ($site in $allow) {
-                if ($site -notmatch '^[A-Za-z0-9*][A-Za-z0-9.*-]{0,252}(:\d{1,5})?$') { throw "network_allow takes host names such as github.com or *.example.org (optionally :port): $site" }
-            }
-            if ($allow.Count) { $words += @('--network', 'proxy', '--allow', ($allow -join ',')) }
-            foreach ($mount in @(Get-Arg $a 'mounts' @())) {
-                if (-not $mount) { continue }
-                $path = Resolve-HostPath ([string]$mount.path)
-                $words += @('-v', $(if ($mount.writable -eq $true) { "${path}:rw" } else { $path }))
-            }
-            # No more VMs than this server was allowed (each takes memory of this PC).
+            $words += @(Get-StartWords $a)
+            Assert-VmRoom
+            return (ConvertTo-StartResult (Invoke-Launcher $words $onProgress $script:RunLimitSeconds))
+        }
+        'vm_start' {
+            $words = @('start', (Get-KeptNameArg $a), '--json', '-d')
+            $words += @(Get-StartWords $a)
+            Assert-VmRoom
+            return (ConvertTo-StartResult (Invoke-Launcher $words $onProgress $script:RunLimitSeconds))
+        }
+        'vm_remove' {
+            if (-not $script:AllowKeptRemove) { throw 'This server was not allowed to delete kept VMs (-AllowKeptRemove). A person can delete one with the command line: rm NAME.' }
+            $keptName = Get-KeptNameArg $a
+            # Only a kept VM: for any other word the command line's rm is a stop.
             $listed = Invoke-Launcher @('ps', '--json') $null $script:ToolLimitSeconds
-            if (-not $listed.Json -or -not $listed.Json.ok) { throw 'The running VMs could not be counted, so no new VM is started (-MaxVms). Try vm_list.' }
-            if (@($listed.Json.vms).Count -ge $script:MaxVms) {
-                throw "$(@($listed.Json.vms).Count) VM(s) already run and this server starts no more than $($script:MaxVms) (-MaxVms). Stop one first."
-            }
-            $run = Invoke-Launcher $words $onProgress $script:RunLimitSeconds
-            $result = ConvertTo-ToolResult $run
-            # The VM runs while its desktop logon goes on: said in words too, so that the caller does not take the
-            # first screenshot for the desktop.
-            if ($run.Json -and $run.Json.ok -and [string]$run.Json.desktop -eq 'preparing') {
-                $result.content += (New-Text 'The VM runs and vm_exec works now. Its logged-on desktop is still being prepared (up to a minute): until it is there, vm_screenshot shows the windows drawn together and says so. To get the answer only when the desktop is ready, start a VM with wait_desktop: true.')
-            }
-            return $result
+            if (-not $listed.Json -or -not $listed.Json.ok) { throw 'The kept VMs could not be listed, so nothing is removed. Try vm_list.' }
+            if (-not @($listed.Json.kept | Where-Object { $_ -and [string]$_.name -ceq $keptName }).Count) { throw "There is no kept VM named '$keptName' (vm_list shows the kept VMs under kept). Nothing was removed." }
+            return (ConvertTo-ToolResult (Invoke-Launcher @('rm', '--json', $keptName) $onProgress $script:StopLimitSeconds))
         }
         'vm_stop' { return (ConvertTo-ToolResult (Invoke-Launcher @('stop', '--json', (Get-VmArg $a)) $onProgress $script:StopLimitSeconds)) }
         'vm_exec' {
@@ -667,6 +727,8 @@ function Invoke-Tool([string]$name, $a, [scriptblock]$onProgress) {
 $instructions = 'Wintainer runs isolated Windows VMs on this PC for an AI to work in: start one with vm_run, run programs with vm_exec, ' +
     'look with vm_screenshot and vm_windows, act with vm_click, vm_type and vm_key, move files with vm_copy_to and vm_copy_from, and stop it with vm_stop. ' +
     'Programs in a VM run as SYSTEM; the VM is this PC''s Windows without its apps and files and without a network unless one was allowed. ' +
+    'A VM is discarded when it stops, unless vm_run made it with keep: true: a kept VM keeps its disk, and vm_start runs it again with what was installed and written in it (one VM that runs once at a time, not a template for new ones). ' +
+    $(if ($AllowKeptRemove) { 'vm_remove deletes a kept VM and its disk for good. ' } else { 'This server does not delete kept VMs; a person does that with the command line. ' }) +
     'This server needs administrator rights (start the AI tool from an administrator terminal). ' +
     "Limits the person who registered this server set: at most $MaxVms VM(s) at a time, up to $MaxMemoryGb GB of memory for one VM, a program run by vm_exec gets $ExecDefaultSeconds s unless timeout_seconds asks for another time (at most $ExecMaxSeconds s). " +
     'A tool call that takes longer than its time limit is answered with an error that says so: only the command line is ended then, so look at the VM with vm_list before trying again.'

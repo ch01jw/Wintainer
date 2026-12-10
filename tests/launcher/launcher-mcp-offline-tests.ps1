@@ -19,7 +19,9 @@ $stub = @'
 $words = @($args | ForEach-Object { [string]$_ })
 Add-Content -LiteralPath 'REPORT' -Value (ConvertTo-Json -InputObject $words -Compress) -Encoding UTF8
 switch ($words[0]) {
-    'ps' { '{"ok":true,"vms":[{"id":"abc123","name":"\ud55c\uae00 VM","state":"Running"}]}' }
+    'ps' { '{"ok":true,"vms":[{"id":"abc123","name":"\ud55c\uae00 VM","state":"Running"}],"kept":[{"name":"dev","state":"stopped"}]}' }
+    'start' { '{"ok":true,"vm":"abc123","name":"dev","partial":false,"desktop":"preparing","kept":"dev"}' }
+    'rm' { '{"ok":true,"kept":"dev","removed":true}' }
     'exec' {
         [Console]::Error.WriteLine('progress one')
         [Console]::Error.WriteLine('progress two')
@@ -144,8 +146,8 @@ try {
     $r = Ask 4 'tools/list' $null
     $tools = @($r.Answer.result.tools)
     $names = @($tools | ForEach-Object { $_.name })
-    Check ($tools.Count -eq 17 -and @($tools | Where-Object { $_.inputSchema.type -ne 'object' -or -not $_.description -or $null -eq $_.inputSchema.required }).Count -eq 0) "tools/list: 17 tools, each with a description and an object schema ($($tools.Count))"
-    Check (-not @(Compare-Object $names @('vm_list', 'vm_run', 'vm_stop', 'vm_exec', 'vm_screenshot', 'vm_windows', 'vm_click', 'vm_move', 'vm_scroll', 'vm_drag', 'vm_type', 'vm_key',
+    Check ($tools.Count -eq 18 -and @($tools | Where-Object { $_.inputSchema.type -ne 'object' -or -not $_.description -or $null -eq $_.inputSchema.required }).Count -eq 0) "tools/list: 18 tools, each with a description and an object schema ($($tools.Count))"
+    Check (-not @(Compare-Object $names @('vm_list', 'vm_run', 'vm_start', 'vm_stop', 'vm_exec', 'vm_screenshot', 'vm_windows', 'vm_click', 'vm_move', 'vm_scroll', 'vm_drag', 'vm_type', 'vm_key',
                                           'vm_clipboard_get', 'vm_clipboard_set', 'vm_copy_to', 'vm_copy_from', 'vm_mount')).Count) 'the tool names'
     Check ((@($tools | Where-Object { $_.name -eq 'vm_exec' })[0].inputSchema.required -join ',') -eq 'vm,command' -and $r.Raw -match '"required":\[\]') 'required lists are arrays, the empty one too'
     $execTool = @($tools | Where-Object { $_.name -eq 'vm_exec' })[0]
@@ -295,14 +297,46 @@ try {
     $r = Tool 'vm_run' ([ordered]@{ name = 'w' })
     $content = @($r.Answer.result.content)
     Check ($r.Answer.result.isError -eq $false -and ([string]$content[0].text | ConvertFrom-Json).desktop -eq 'preparing' -and $content.Count -eq 2 -and [string]$content[1].text -match 'wait_desktop' -and
-           ((Calls)[1] -join '|') -eq 'run|--json|-d|--name|w') "vm_run answers when the VM runs and says that its desktop is still being prepared: $([string]$content[0].text)"
+           ((Calls)[1] -join '|') -eq 'run|--json|-d|--name|w|--resolution|1280x800') "vm_run says so when its desktop is still being prepared: $([string]$content[0].text)"
+    # 2026-12-10: a VM whose caller names no size gets 1280x800 (the VM's own 640x480 is too small for an agent), and
+    # the descriptions say that a size makes the answer wait for the desktop.
+    Check ($runTool.inputSchema.properties.resolution.description -match 'default 1280x800' -and $runTool.inputSchema.properties.resolution.description -match 'waits' -and
+           $runTool.inputSchema.properties.wait_desktop.description -notmatch 'as soon as' -and $runTool.description -match '1280x800') 'vm_run says its default size and that a size waits for the desktop'
     Reset
     $r = Tool 'vm_run' ([ordered]@{ name = 'w'; wait_desktop = $true })
     $content = @($r.Answer.result.content)
-    Check (((Calls)[1] -join '|') -eq 'run|--json|-d|--name|w|--wait-desktop' -and $content.Count -eq 1 -and ([string]$content[0].text | ConvertFrom-Json).desktop -eq 'ready') "vm_run with wait_desktop hands --wait-desktop on: $((Calls)[1] -join '|')"
+    Check (((Calls)[1] -join '|') -eq 'run|--json|-d|--name|w|--resolution|1280x800|--wait-desktop' -and $content.Count -eq 1 -and ([string]$content[0].text | ConvertFrom-Json).desktop -eq 'ready') "vm_run with wait_desktop hands --wait-desktop on: $((Calls)[1] -join '|')"
     Reset
     $r = Tool 'vm_run' ([ordered]@{ desktop = $false; wait_desktop = $true })
     Check ($r.Answer.result.isError -eq $true -and [string]$r.Answer.result.content[0].text -match 'wait_desktop' -and -not (Calls).Count) 'wait_desktop for a VM without a desktop is refused before anything runs'
+    # 2026-12-10: kept VMs. keep makes one (it needs a kept VM's name), vm_start runs it again, and this server
+    # deletes none unless it was started with -AllowKeptRemove.
+    $startTool = @($tools | Where-Object { $_.name -eq 'vm_start' })[0]
+    Check ($runTool.inputSchema.properties.keep.type -eq 'boolean' -and ($startTool.inputSchema.required -join ',') -eq 'name' -and $startTool.inputSchema.properties.memory_gb.description -match 'at most 128' -and
+           @($tools | Where-Object { $_.name -eq 'vm_stop' })[0].description -match 'kept VM' -and $names -notcontains 'vm_remove') 'vm_run has keep, vm_start takes the name, vm_stop says what happens to a kept VM, and vm_remove is not offered'
+    Reset
+    $r = Tool 'vm_run' ([ordered]@{ name = 'dev'; keep = $true; memory_gb = 8 })
+    Check ($r.Answer.result.isError -eq $false -and ((Calls)[0] -join '|') -eq 'ps|--json' -and ((Calls)[1] -join '|') -eq 'run|--json|-d|--keep|--name|dev|-m|8g|--resolution|1280x800') "vm_run with keep hands --keep and the name on: $((Calls)[1] -join '|')"
+    Reset
+    $r = Tool 'vm_run' ([ordered]@{ keep = $true })
+    $r2 = Tool 'vm_run' ([ordered]@{ name = 'My VM'; keep = $true })
+    $r3 = Tool 'vm_run' ([ordered]@{ name = '--trial'; keep = $true })
+    Check ($r.Answer.result.isError -eq $true -and $r2.Answer.result.isError -eq $true -and $r3.Answer.result.isError -eq $true -and [string]$r2.Answer.result.content[0].text -match 'a-z' -and -not (Calls).Count) 'keep without a name, or with one that is no kept VM name, starts nothing'
+    Reset
+    $r = Tool 'vm_start' ([ordered]@{ name = 'dev'; resolution = '1280x720'; mounts = @([ordered]@{ path = $allowed }) })
+    $content = @($r.Answer.result.content)
+    Check ($r.Answer.result.isError -eq $false -and ((Calls)[0] -join '|') -eq 'ps|--json' -and ((Calls)[1] -join '|') -eq "start|dev|--json|-d|--resolution|1280x720|-v|$allowed" -and
+           ([string]$content[0].text | ConvertFrom-Json).kept -eq 'dev' -and $content.Count -eq 2 -and [string]$content[1].text -match 'wait_desktop') "vm_start counts the running VMs, then starts the kept VM with this start's options: $((Calls)[1] -join '|')"
+    Reset
+    $null = Tool 'vm_start' ([ordered]@{ name = 'dev' })
+    Check (((Calls)[1] -join '|') -eq 'start|dev|--json|-d|--resolution|1280x800') "vm_start without a size gets the default one too: $((Calls)[1] -join '|')"
+    Reset
+    $r = Tool 'vm_start' ([ordered]@{ name = '-Exe' })
+    $r2 = Tool 'vm_start' ([ordered]@{})
+    $r3 = Tool 'vm_start' ([ordered]@{ name = 'dev'; mounts = @([ordered]@{ path = $outside }) })
+    Check ($r.Answer.result.isError -eq $true -and $r2.Answer.result.isError -eq $true -and $r3.Answer.result.isError -eq $true -and -not (Calls).Count) 'vm_start with an option in place of the name, without a name or with a mount outside the allowed folder starts nothing'
+    $r = Tool 'vm_remove' ([ordered]@{ name = 'dev' })
+    Check ($r.Answer.error.code -eq -32602 -and -not (Calls).Count) 'a server started without -AllowKeptRemove has no vm_remove: the call is an unknown tool and nothing runs'
 } finally {
     try { $process.StandardInput.Close() } catch { }
     if (-not $process.WaitForExit(10000)) { try { $process.Kill() } catch { } }
@@ -312,7 +346,7 @@ try {
 Check ($process.ExitCode -eq 0) "the server ends when its input ends (exit $($process.ExitCode)); its stderr: $(([string]$errTask.Result).Trim())"
 
 # ---- a server started without -AllowHostPath opens no folder of this PC; -MaxVms caps vm_run ----
-$info.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$server`" -Launcher `"$launcher`" -MaxVms 1 -AllowHostPath `"$env:windir;$env:ProgramData\x`""
+$info.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$server`" -Launcher `"$launcher`" -MaxVms 1 -AllowKeptRemove -AllowHostPath `"$env:windir;$env:ProgramData\x`""
 $info.EnvironmentVariables['WINTAINER_MCP_ALLOW_HOST_PATH'] = ''
 $process = [Diagnostics.Process]::Start($info)
 $errTask = $process.StandardError.ReadToEndAsync()
@@ -321,6 +355,26 @@ try {
     Check ($r.Answer.result.isError -eq $true -and [string]$r.Answer.result.content[0].text -match 'AllowHostPath') 'Windows and ProgramData are never allowed folders: with only those given, every path is refused, with how to allow one'
     $r = Tool 'vm_run' ([ordered]@{ name = 'second' })
     Check ($r.Answer.result.isError -eq $true -and [string]$r.Answer.result.content[0].text -match 'MaxVms') 'vm_run starts no VM beyond -MaxVms (the stand-in lists one running VM)'
+    Reset
+    $r = Tool 'vm_start' ([ordered]@{ name = 'dev' })
+    Check ($r.Answer.result.isError -eq $true -and [string]$r.Answer.result.content[0].text -match 'MaxVms' -and (Calls).Count -eq 1) 'nor does vm_start'
+    # -AllowKeptRemove: vm_remove is offered, and removes only what the command line lists as a kept VM.
+    $r = Ask 7 'initialize' ([ordered]@{ protocolVersion = '2025-06-18'; capabilities = @{}; clientInfo = @{ name = 'test'; version = '1' } })
+    $said = [string]$r.Answer.result.instructions
+    $r = Ask 8 'tools/list' $null
+    $removeTool = @($r.Answer.result.tools | Where-Object { $_.name -eq 'vm_remove' })[0]
+    Check (@($r.Answer.result.tools).Count -eq 19 -and ($removeTool.inputSchema.required -join ',') -eq 'name' -and $removeTool.description -match 'cannot be brought back' -and $said -match 'vm_remove deletes') 'with -AllowKeptRemove the server offers vm_remove and says so'
+    Reset
+    $r = Tool 'vm_remove' ([ordered]@{ name = 'dev' })
+    Check ($r.Answer.result.isError -eq $false -and (Calls).Count -eq 2 -and ((Calls)[0] -join '|') -eq 'ps|--json' -and ((Calls)[1] -join '|') -eq 'rm|--json|dev' -and
+           ([string]$r.Answer.result.content[0].text | ConvertFrom-Json).removed -eq $true) "vm_remove looks the kept VM up, then hands its name to rm: $((Calls)[1] -join '|')"
+    Reset
+    $r = Tool 'vm_remove' ([ordered]@{ name = 'web' })
+    Check ($r.Answer.result.isError -eq $true -and (Calls).Count -eq 1 -and [string]$r.Answer.result.content[0].text -match 'no kept VM') 'a name that is no kept VM is not handed to rm (rm would stop a VM of that name)'
+    Reset
+    $r = Tool 'vm_remove' ([ordered]@{ name = '--trial' })
+    $r2 = Tool 'vm_remove' ([ordered]@{ name = 'abc123' })
+    Check ($r.Answer.result.isError -eq $true -and $r2.Answer.result.isError -eq $true -and -not @((Calls) | Where-Object { $_[0] -eq 'rm' }).Count) 'an option in place of the name, or the id of a running VM, removes nothing'
 } finally {
     try { $process.StandardInput.Close() } catch { }
     if (-not $process.WaitForExit(10000)) { try { $process.Kill() } catch { } }
@@ -350,7 +404,7 @@ try {
     Check (((Calls)[0][0..4] -join ' ') -eq 'exec --json --cmdline --timeout 60') 'the longest time itself is taken'
     Reset
     $r = Tool 'vm_run' ([ordered]@{ name = 'small' })
-    Check (((Calls)[1] -join '|') -eq 'run|--json|-d|--name|small|-m|2g') "-MaxMemoryGb below 4: a VM without a memory of its own gets that much: $((Calls)[1] -join '|')"
+    Check (((Calls)[1] -join '|') -eq 'run|--json|-d|--name|small|-m|2g|--resolution|1280x800') "-MaxMemoryGb below 4: a VM without a memory of its own gets that much: $((Calls)[1] -join '|')"
     Reset
     $r = Tool 'vm_run' ([ordered]@{ memory_gb = 3 })
     Check ($r.Answer.result.isError -eq $true -and [string]$r.Answer.result.content[0].text -match 'from 1 to 2' -and -not (Calls).Count) "-MaxMemoryGb: more memory is refused before anything runs: $([string]$r.Answer.result.content[0].text)"

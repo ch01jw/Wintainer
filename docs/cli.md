@@ -20,8 +20,11 @@ AI 도구는 MCP 서버(`wintainer-mcp.ps1`)로 같은 일을 한다. 이 서버
 wintainer run [--name 이름] [-v 경로[:ro|:rw]]... [--app notepad] [--network proxy --allow 이름,...]
             [-m 4g] [-d] [--no-desktop] [--wait-desktop] [--program 프로그램] [--resolution 1920x1080]
             [--kd [--no-kd-window]] [--allow-extra-image] [--trial]
+wintainer run --keep --name 이름 [run 의 옵션]
+wintainer start 이름 [--name 을 뺀 run 의 옵션]
+wintainer rm 이름                 (보관 VM: 디스크까지 지운다)
 wintainer ps [-a] [-q]
-wintainer stop <VM>...            (rm 도 같다)
+wintainer stop <VM>...            (보관 VM이 아닌 VM에는 rm 도 같다)
 wintainer exec [-d] [--wait] [-w 폴더] [--timeout 초] [--encoding oem|utf8] [--cmdline] [--json]
             <VM> <프로그램> [인자...]
 wintainer cp <이 PC의 경로> <VM>:<VM 안 경로>
@@ -54,7 +57,7 @@ wintainer help
 
 `<VM>`은 이름 또는 ID 앞부분(3자 이상)이다. 빼면 마지막으로 켠 VM이다(`exec`·`type`·`cp` 제외).
 
-`ps`, `exec`, `cp`, `screenshot`, `windows`, 화면 조작 명령, `run`, `stop`은 `--json`을 받는다. [--json](#--json)
+`ps`, `exec`, `cp`, `screenshot`, `windows`, 화면 조작 명령, `run`, `start`, `stop`, `rm`은 `--json`을 받는다. [--json](#--json)
 
 ### run
 
@@ -93,6 +96,27 @@ wintainer stop 보고서 웹                # 여러 개를 한 번에
 wintainer view 보고서                   # 앱 창 보기. 닫아도 VM과 AI 작업은 계속된다
 wintainer mount 보고서 C:\새자료:rw     # 켜진 VM에 더 붙인다(다음 드라이브 문자)
 ```
+
+### 보관 VM
+
+VM은 끄면 디스크까지 지워진다. 보관 VM은 디스크가 남아서, 안에 설치한 프로그램과 써 둔 파일이 다음에도 그대로 있다.
+
+```powershell
+wintainer run --keep --name dev -m 8g    # 새 보관 VM(run 의 다른 옵션은 그대로 쓴다)
+wintainer stop dev                       # VM 안의 Windows를 종료한 뒤 VM을 끈다. 디스크는 남는다
+wintainer ps -a                          # 보관 VM과 그 상태도 나온다
+wintainer start dev -v C:\data           # 같은 디스크로 다시 켠다. 메모리·붙인 폴더·네트워크·창은 이번에 준 대로
+wintainer rm dev                         # 보관 VM을 디스크까지 지운다(먼저 꺼야 한다)
+```
+
+- 이름은 `a-z`, `0-9`, `-`, `_`로 1~32자이고 글자나 숫자로 시작한다. 보관 VM이 켜져 있는 동안에는 다른 명령에서도 이 이름이 그 VM의 이름이다. 다른 VM은 이 이름을 쓸 수 없다.
+- `stop`과 `kill`은 보관 VM의 디스크를 지우지 않는다. `rm <이름>`만 지우고, 그것도 보관 VM의 이름과 정확히 같은 낱말일 때만이다. 그 밖의 낱말에는 `rm`이 전처럼 VM을 끈다.
+- VM 안에서 Windows를 종료하면(`shutdown /s`) Wintainer가 VM이 없어진 것을 알아채고 `stop`과 같게 마무리한다. 보관 VM은 디스크가 남고, 다른 VM은 지워진다. VM 안에서 재시작해도(`shutdown /r`) 똑같이 끝난다. 보관 VM은 `start`로 다시 켜면 이어지고, 다른 VM은 안의 것과 함께 사라진다.
+- `ps -a`에 나오는 상태: `running`, `stopped`, 끊김(켜진 채 PC가 재시작했거나 broker가 끝난 경우. 디스크는 남아 있고 다음 `start`가 기록을 정리한다), `lost`(Windows에 디스크가 없다. `rm`이 기록을 지운다).
+- `--json`을 붙이면 `ps`가 보관 VM을 `kept` 아래에 보여 주고(`name`, `state`, `created_at`, `last_stopped_at`, `starts`, `vm`), `run --keep`과 `start`의 답에 `kept`(이름)가 들어간다.
+- 보관 VM은 그것을 만든 이미지에 묶여 있다. `cleanup`과 `yield`는 그 이미지를 "보관 중"으로 보여 주고 지우지 않는다. 그래서 그 이미지 때문에 막힌 Windows 누적 업데이트는 보관 VM을 지울 때까지 막혀 있다. Windows 업데이트로 빌드가 바뀌면 그 전에 만든 보관 VM은 켜지지 않는다(`rm`으로 지운다).
+- 디스크 삭제를 아직 관측하지 못한 Windows 빌드에서는 `rm`이 `cleanup -Execute`처럼 시험 기능이다. 시험 동의(기본으로 켜져 있다)가 있거나 `--trial`을 붙이면 실행된다.
+- `--kd`와 함께 쓸 수 없다. 작업 폴더 하나에 보관 VM은 64개까지다.
 
 ### exec
 
@@ -218,7 +242,7 @@ wintainer clipboard 보고서 get
 
 ### --json
 
-`ps`, `exec`, `cp`, `screenshot`, `windows`, 화면 조작 명령, `run`, `stop`에 `--json`을 붙이면 결과를 JSON 한 줄로 찍는다. 이 명령을 부르는 프로그램을 위한 것이다.
+`ps`, `exec`, `cp`, `screenshot`, `windows`, 화면 조작 명령, `run`, `start`, `stop`, `rm`에 `--json`을 붙이면 결과를 JSON 한 줄로 찍는다. 이 명령을 부르는 프로그램을 위한 것이다.
 
 ```powershell
 wintainer ps --json

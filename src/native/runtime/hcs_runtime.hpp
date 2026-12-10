@@ -12,6 +12,9 @@
 // that made it. Keeping the pattern in one place means a caller writes `start(system)` and cannot get
 // that wrong.
 namespace dbi::runtime {
+// HCS_E_SYSTEM_NOT_FOUND: the platform does not know a compute system with that id.
+inline constexpr long kHcsSystemNotFound = static_cast<long>(0x8037010Eu);
+
 // Malformed/missing enumeration is unknown, never an empty successful list.
 long parse_compute_system_list(std::wstring_view text, Json& out);
 

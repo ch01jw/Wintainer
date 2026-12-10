@@ -43,6 +43,15 @@ wintainer cp C:\work\in.csv agent:C:\Users\Public\in.csv
 wintainer stop agent                       # delete the VM and its disk
 ```
 
+A VM is thrown away when it stops. To keep what you installed in one, make it a kept VM:
+
+```powershell
+wintainer run --keep --name dev            # a VM whose disk stays when it stops
+wintainer stop dev                         # shut it down; the disk stays
+wintainer start dev                        # the same VM again, with what you installed
+wintainer rm dev                           # delete it together with its disk
+```
+
 Some other things you will probably want:
 
 ```powershell
@@ -89,7 +98,7 @@ Keep the quotes around `--`. PowerShell drops a bare `--` when `claude` is a scr
 
 </details>
 
-The tools mirror the command line: `vm_run`, `vm_stop`, `vm_list`, `vm_exec`, `vm_screenshot`, `vm_windows`, `vm_click`, `vm_move`, `vm_scroll`, `vm_drag`, `vm_type`, `vm_key`, `vm_clipboard_get`, `vm_clipboard_set`, `vm_copy_to`, `vm_copy_from` and `vm_mount`.
+The tools mirror the command line: `vm_run`, `vm_start`, `vm_stop`, `vm_list`, `vm_exec`, `vm_screenshot`, `vm_windows`, `vm_click`, `vm_move`, `vm_scroll`, `vm_drag`, `vm_type`, `vm_key`, `vm_clipboard_get`, `vm_clipboard_set`, `vm_copy_to`, `vm_copy_from` and `vm_mount`. `vm_run` with `keep: true` makes a kept VM and `vm_start` runs it again. Deleting a kept VM (`vm_remove`) is offered only when the server is started with `-AllowKeptRemove`.
 
 Before you register it:
 
@@ -131,6 +140,7 @@ The package script stops when `DbiBoot.exe` does not match the pinned hash, usua
 
 - Wintainer uses undocumented interfaces of the Windows Sandbox platform (CmService), and a Windows update can change them. So far it has been tested on one PC and a nested VM on that PC, with Windows 11 builds 26200.9711 and 26300.9974. When the Windows build changes, Wintainer checks the PC again before it starts another VM.
 - While the Wintainer image exists, a Windows cumulative update can fail with error 0x8000ffff, because Windows gives up when the PC holds more than one container layer. `wintainer yield -Execute` removes the image so that the update installs, and the next `run` prepares it again. After the first `run`, Wintainer asks once whether it may do this by itself. See [Platform support](docs/en/platform-support.md).
+- A kept VM belongs to the Wintainer image it was made on. While a kept VM exists, `yield` cannot remove that image, so a blocked cumulative update stays blocked until the kept VMs are deleted with `wintainer rm`. After a Windows update that changes the build, a kept VM made before it does not start. Keep nothing in a kept VM that you cannot install again.
 - Only one VM at a time can have the full desktop with the Start menu and taskbar. The other VMs show program windows.
 - A VM has no apps, not even Notepad. Mount a program folder of the PC, or install inside the VM.
 - There is no GPU. Games and 3D programs are out of scope.

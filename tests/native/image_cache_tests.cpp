@@ -494,6 +494,29 @@ void recovery_decisions() {
         expect(step(ss_sandbox) == StaleStorageStep::sandbox_running, "a running Windows Sandbox defers the delete");
         auto ss_unlisted_unverified = ss_gone; ss_unlisted_unverified.expected = false; ss_unlisted_unverified.observed_build = false;
         expect(step(ss_unlisted_unverified) == StaleStorageStep::settle_absent, "absent settles whatever the list, build or consent");
+        // A kept VM's disk (keep_storage): seen in any way it is left as it is, and it is never deleted.
+        auto ss_keep = ss_ready; ss_keep.keep_storage = true;
+        expect(step(ss_keep) == StaleStorageStep::keep, "a kept VM's disk is kept");
+        auto ss_keep_refused = ss_refused; ss_keep_refused.keep_storage = true;
+        auto ss_keep_unlisted = ss_unlisted_found; ss_keep_unlisted.keep_storage = true;
+        expect(step(ss_keep_refused) == StaleStorageStep::keep && step(ss_keep_unlisted) == StaleStorageStep::keep,
+               "a kept VM's disk the assessment would not take is kept all the same");
+        auto ss_keep_gone = ss_gone; ss_keep_gone.keep_storage = true;
+        auto ss_keep_flapping = ss_flapping; ss_keep_flapping.keep_storage = true;
+        expect(step(ss_keep_gone) == StaleStorageStep::settle_absent && step(ss_keep_flapping) == StaleStorageStep::unsteady,
+               "a kept VM's disk that is gone settles as absent, and only when it stays gone");
+        bool keep_never_deletes = true;
+        for (unsigned bits = 0; bits < 512; ++bits) {
+            StaleStorageView any;
+            any.listed_present = (bits & 1) != 0; any.refused = (bits & 2) != 0; any.lookup_present = (bits & 4) != 0;
+            any.lookup_again_present = (bits & 8) != 0; any.dry_run = (bits & 16) != 0; any.expected = (bits & 32) != 0;
+            any.observed_build = (bits & 64) != 0; any.trial = (bits & 128) != 0; any.sandbox_running = (bits & 256) != 0;
+            any.keep_storage = true;
+            const auto next = step(any);
+            if (next != StaleStorageStep::keep && next != StaleStorageStep::settle_absent && next != StaleStorageStep::unsteady)
+                keep_never_deletes = false;
+        }
+        expect(keep_never_deletes, "whatever else was seen, a kept VM's disk reaches neither a delete nor a refusal");
     }
     expect(workspace::stale_storage_delete_observed_on("29683.1000") && !workspace::stale_storage_delete_observed_on("26200.9711") &&
                !workspace::stale_storage_delete_observed_on(""),

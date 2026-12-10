@@ -20,8 +20,11 @@ An AI tool does the same work through the MCP server (`wintainer-mcp.ps1`). This
 wintainer run [--name NAME] [-v PATH[:ro|:rw]]... [--app notepad] [--network proxy --allow NAME,...]
             [-m 4g] [-d] [--no-desktop] [--wait-desktop] [--program PROGRAM] [--resolution 1920x1080]
             [--kd [--no-kd-window]] [--allow-extra-image] [--trial]
+wintainer run --keep --name NAME [the options of run]
+wintainer start NAME [the options of run, without --name]
+wintainer rm NAME                 (a kept VM: deletes it with its disk)
 wintainer ps [-a] [-q]
-wintainer stop <VM>...            (rm does the same)
+wintainer stop <VM>...            (rm does the same for a VM that is not a kept VM)
 wintainer exec [-d] [--wait] [-w DIR] [--timeout SECONDS] [--encoding oem|utf8] [--cmdline] [--json]
             <VM> <PROGRAM> [ARGS...]
 wintainer cp <PATH ON THIS PC> <VM>:<PATH IN THE VM>
@@ -54,7 +57,7 @@ wintainer help
 
 `<VM>` is a name or the first characters (3 or more) of an ID. If you leave it out, the last VM started is used (not for `exec`, `type` and `cp`).
 
-`ps`, `exec`, `cp`, `screenshot`, `windows`, the input commands, `run` and `stop` take `--json`. [--json](#--json)
+`ps`, `exec`, `cp`, `screenshot`, `windows`, the input commands, `run`, `start`, `stop` and `rm` take `--json`. [--json](#--json)
 
 ### run
 
@@ -93,6 +96,27 @@ wintainer stop report web               # several VMs at once
 wintainer view report                   # app-window view. The VM and the AI work continue after it is closed
 wintainer mount report C:\more-data:rw  # mount more into a running VM (it gets the next drive letter)
 ```
+
+### Kept VMs
+
+A VM is deleted with its disk when it stops. A kept VM keeps its disk, so the programs installed and the files written in it are there the next time.
+
+```powershell
+wintainer run --keep --name dev -m 8g    # a new kept VM (the other options of run work as usual)
+wintainer stop dev                       # Windows in the VM is shut down, then the VM ends. The disk stays
+wintainer ps -a                          # the kept VMs and their state are listed too
+wintainer start dev -v C:\data           # the same disk again. Memory, mounts, network and window are this start's
+wintainer rm dev                         # deletes the kept VM together with its disk (stop it first)
+```
+
+- The name is 1 to 32 characters of `a-z`, `0-9`, `-` and `_`, and starts with a letter or a digit. While the kept VM runs it is the VM's name for every other command. No other VM can take that name.
+- `stop` and `kill` never delete a kept VM's disk. Only `rm <NAME>` does, and only for a word that is exactly a kept VM's name. For any other word `rm` stops a VM, as before.
+- When Windows inside a VM is shut down (`shutdown /s`), Wintainer notices that the VM is gone and settles it like a `stop`: a kept VM keeps its disk, any other VM is deleted. A restart from inside (`shutdown /r`) ends the VM the same way: a kept VM comes back with `start`, any other VM is gone with what was in it.
+- States in `ps -a`: `running`, `stopped`, cut off (the PC restarted or the broker ended while it ran; the disk is kept and the next `start` settles the record), `lost` (Windows no longer has the disk; `rm` deletes the record).
+- With `--json`, `ps` lists the kept VMs under `kept` (`name`, `state`, `created_at`, `last_stopped_at`, `starts`, `vm`), and the answers of `run --keep` and `start` carry `kept` with the name.
+- A kept VM is bound to the image it was made on. `cleanup` and `yield` list that image as held and do not delete it, so a Windows cumulative update that the image blocks stays blocked until the kept VMs are deleted. After a Windows update that changes the build, a kept VM made before it does not start (`rm` deletes it).
+- On a Windows build where deleting a disk has not been observed yet, `rm` is a trial feature like `cleanup -Execute`. It runs under the trial consent (on by default) or with `--trial`.
+- Not together with `--kd`. One work folder holds at most 64 kept VMs.
 
 ### exec
 
@@ -218,7 +242,7 @@ wintainer clipboard report get
 
 ### --json
 
-With `--json`, the commands `ps`, `exec`, `cp`, `screenshot`, `windows`, the input commands, `run` and `stop` print the result as one line of JSON. This is for a program that calls the command.
+With `--json`, the commands `ps`, `exec`, `cp`, `screenshot`, `windows`, the input commands, `run`, `start`, `stop` and `rm` print the result as one line of JSON. This is for a program that calls the command.
 
 ```powershell
 wintainer ps --json

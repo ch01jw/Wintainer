@@ -42,7 +42,8 @@ This is one example. Other MCP clients take the same command and arguments in th
 | Option | Meaning |
 |---|---|
 | `-AllowHostPath folder[;folder...]` | Folders of this PC that are opened to the AI. Without it every path of this PC is refused. [Below](#paths-of-this-pc--allowhostpath) |
-| `-MaxVms N` | `vm_run` starts no new VM while N VMs already run. The default is 4 (1 to 64). Each VM takes memory of this PC |
+| `-AllowKeptRemove` | Offers the tool `vm_remove`, which deletes a kept VM together with its disk. Without this option the server has no such tool and a kept VM is deleted by a person (`wintainer rm <NAME>`) |
+| `-MaxVms N` | `vm_run` and `vm_start` start no VM while N VMs already run. The default is 4 (1 to 64). Each VM takes memory of this PC |
 | `-MaxMemoryGb N` | The most memory (in GB) that `vm_run` gives one VM. The default is 128 (1 to 128). With a value below 4, a VM that names no memory of its own gets this much instead of 4 GB |
 | `-MaxOutputChars N` | The largest number of characters that `vm_exec` returns for standard output and for standard error, each. The default is 60000. The middle is cut out of longer output |
 | `-ExecDefaultSeconds N` | The time (in seconds) that `vm_exec` gives a program when the caller names none. The default is 120 |
@@ -89,13 +90,15 @@ A named folder becomes a place that the AI can write to. The AI can take files f
 
 ## Tools
 
-There are 17 tools. Each one has a `wintainer` command that does the same work ([Commands](cli.md)).
+There are 18 tools, and 19 when the server is started with `-AllowKeptRemove`. Each one has a `wintainer` command that does the same work ([Commands](cli.md)).
 
 | Tool | What it does | Same command |
 |---|---|---|
 | `vm_list` | Lists the VMs | `ps` |
 | `vm_run` | Starts a new VM. By default it opens no window on this PC. It starts no VM while `-MaxVms` VMs already run. It answers as soon as the VM runs, and `desktop` in the answer tells the state of the desktop ([below](#the-answer-of-vm_run-and-the-desktop)) | `run` |
-| `vm_stop` | Stops a VM. Everything inside the VM is discarded | `stop` |
+| `vm_start` | Starts a kept VM again: one that `vm_run` made with `keep: true` and that has stopped. It runs on its own disk. It takes the arguments of `vm_run` except `keep`, and answers the same way | `start` |
+| `vm_stop` | Stops a VM. Everything inside the VM is discarded, unless it is a kept VM: that one is shut down and keeps its disk | `stop` |
+| `vm_remove` | Only with `-AllowKeptRemove`. Deletes a stopped kept VM together with its disk. A name that is not a kept VM's is refused | `rm` |
 | `vm_exec` | Runs a program inside a VM and returns its exit code and output. The default time limit is 120 seconds (at most 3600; server options change both) | `exec` |
 | `vm_screenshot` | Captures the VM screen (or one window) and returns it as an image | `screenshot` |
 | `vm_windows` | Window list (HWND, PID, title, class, position, size) | `windows` |
@@ -120,6 +123,7 @@ What a caller (the model) sends never becomes PowerShell code. The script that t
 | `vm` | A VM name or the start of an ID. A value that could be read as an option or a path is refused: a value with a leading `-`, or a value that contains any of `\ / : * ? " < > \|`. At most 64 characters |
 | `vm_path` | A full path in the VM (for example `C:\Users\Public\in.csv`). A path with a `.` or `..` part is refused |
 | `name` (`vm_run`) | The name of the new VM. The same rule as `vm` |
+| `name` (`vm_run` with `keep: true`, `vm_start`, `vm_remove`) | The name of a kept VM: 1 to 32 characters of `a-z`, `0-9`, `-` and `_`, starting with a letter or a digit |
 | `network_allow` (`vm_run`) | Host names (`github.com`, `*.example.org`, optionally followed by `:port`) |
 | `cwd` (`vm_exec`) | A full path in the VM |
 | `vm` of the clipboard tools | A VM named `get` or `set` is refused, because the command line cannot tell it from the action. Use the start of its ID |
@@ -135,10 +139,10 @@ Each tool has a time limit. After that time the server stops waiting and ends th
 
 | Tool | How long the server waits (default) | Server option that changes it |
 |---|---|---|
-| `vm_run` | 2 hours (7200 seconds). The first start on a PC prepares an image and takes long | `-RunLimitSeconds` (60 to 86400) |
+| `vm_run`, `vm_start` | 2 hours (7200 seconds). The first start on a PC prepares an image and takes long | `-RunLimitSeconds` (60 to 86400) |
 | `vm_copy_to`, `vm_copy_from` | 1 hour (3600 seconds) | `-CopyLimitSeconds` (30 to 86400) |
 | `vm_exec` | The time limit of the program (`timeout_seconds`, default 120 seconds) plus 3 minutes | `-ExecDefaultSeconds`, `-ExecMaxSeconds` (1 to 86400) |
-| `vm_stop` | 15 minutes (900 seconds) | `-StopLimitSeconds` (30 to 86400) |
+| `vm_stop`, `vm_remove` | 15 minutes (900 seconds) | `-StopLimitSeconds` (30 to 86400) |
 | `vm_screenshot` | 5 minutes (300 seconds) | `-ScreenshotLimitSeconds` (10 to 86400) |
 | `vm_mount` | 5 minutes (300 seconds) | `-MountLimitSeconds` (10 to 86400) |
 | The other tools (`vm_list`, `vm_windows`, the click, input and clipboard tools) | 2 minutes (120 seconds) | `-ToolLimitSeconds` (5 to 86400) |
@@ -149,7 +153,9 @@ Sometimes the command line has ended, but a program that it left running (a help
 
 ## The answer of vm_run and the desktop
 
-`vm_run` answers as soon as the VM runs. `vm_exec` works from that moment. The VM makes the real desktop by logging on by itself after it has started, so the desktop can take up to about one minute more. `desktop` in the answer tells its state.
+The VM makes the real desktop by logging on by itself after it has started, which takes up to about one minute. `desktop` in the answer tells its state.
+
+The server gives every VM a screen of 1280x800 unless `resolution` names another size (the VM's own screen is 640x480, too small to work in). The size is set after the logon, so with a size `vm_run` and `vm_start` answer when the desktop is ready and the screen has its size. Only without a size would `vm_run` answer as soon as the VM runs; the command line does that (`run` without `--resolution`).
 
 | `desktop` | Meaning |
 |---|---|
@@ -160,7 +166,7 @@ Sometimes the command line has ended, but a program that it left running (a help
 | `failed` | The logon did not make the desktop |
 | `none` | No desktop was asked for (`desktop: false`) |
 
-To get the answer only when the desktop is ready, give `vm_run` the argument `wait_desktop: true` (`run --wait-desktop` on the command line).
+`wait_desktop: true` asks for the answer only when the desktop is ready (`run --wait-desktop` on the command line). Because of the default size the server's answer already waits for the desktop.
 
 ## Good to know
 
@@ -180,7 +186,7 @@ These risks are not removed by the rules above. Read them before you register th
 
 - **The administrator rights are not only this server's.** Starting the AI tool as administrator elevates all of its tools.
 - **Everything that comes from a VM is untrusted text.** The content of program output, window titles, the clipboard and screenshots reaches the model (only control characters are taken out). Text in them may try to steer the model.
-- **The tools act on every VM of this work folder.** Not only on the VMs this server started: a VM a person started by hand is stopped by `vm_stop` too (what was in it is gone), and is a target of `vm_exec` and the copy tools.
+- **The tools act on every VM of this work folder.** Not only on the VMs this server started: a VM a person started by hand is stopped by `vm_stop` too (what was in it is gone), and is a target of `vm_exec` and the copy tools. A kept VM a person made can be started with `vm_start` and changed from inside. With `-AllowKeptRemove` the model can also delete any kept VM of the work folder, and a deleted disk cannot be brought back.
 - **The model opens the network.** With `network_allow` of `vm_run`, the VM can open HTTPS to the hosts that the model names.
 - **Folders given with `-AllowHostPath` are writable by the model.** The model also decides whether such a folder is mounted writable into a VM. Files received from a VM carry no Mark of the Web.
 - **Link checks are made at one moment.** A link that is made or changed after the check is not seen.

@@ -43,6 +43,15 @@ wintainer cp C:\work\in.csv agent:C:\Users\Public\in.csv
 wintainer stop agent                       # VM과 그 디스크를 지운다
 ```
 
+VM은 끄면 사라집니다. 설치해 둔 것을 남기려면 보관 VM으로 만듭니다.
+
+```powershell
+wintainer run --keep --name dev            # 꺼도 디스크가 남는 VM
+wintainer stop dev                         # 끈다. 디스크는 남는다
+wintainer start dev                        # 같은 VM을 다시 켠다. 설치해 둔 것이 그대로 있다
+wintainer rm dev                           # 디스크까지 지운다
+```
+
 그 밖에 자주 쓰게 될 것들입니다.
 
 ```powershell
@@ -89,7 +98,7 @@ claude mcp add wintainer '--' powershell.exe -NoProfile -ExecutionPolicy Bypass 
 
 </details>
 
-도구는 명령줄과 같은 일을 합니다. `vm_run`, `vm_stop`, `vm_list`, `vm_exec`, `vm_screenshot`, `vm_windows`, `vm_click`, `vm_move`, `vm_scroll`, `vm_drag`, `vm_type`, `vm_key`, `vm_clipboard_get`, `vm_clipboard_set`, `vm_copy_to`, `vm_copy_from`, `vm_mount`가 있습니다.
+도구는 명령줄과 같은 일을 합니다. `vm_run`, `vm_start`, `vm_stop`, `vm_list`, `vm_exec`, `vm_screenshot`, `vm_windows`, `vm_click`, `vm_move`, `vm_scroll`, `vm_drag`, `vm_type`, `vm_key`, `vm_clipboard_get`, `vm_clipboard_set`, `vm_copy_to`, `vm_copy_from`, `vm_mount`가 있습니다. `vm_run`에 `keep: true`를 주면 보관 VM이 되고 `vm_start`가 그것을 다시 켭니다. 보관 VM을 지우는 도구(`vm_remove`)는 서버를 `-AllowKeptRemove`로 띄웠을 때만 나옵니다.
 
 등록하기 전에 알아 둘 것:
 
@@ -131,6 +140,7 @@ cd Wintainer
 
 - Windows Sandbox 플랫폼의 비공개 인터페이스(CmService)를 쓰기 때문에 Windows 업데이트로 동작이 달라질 수 있습니다. 지금까지 PC 한 대와 그 PC 안의 중첩 VM에서 시험했고, Windows 11 빌드는 26200.9711과 26300.9974였습니다. Windows 빌드가 바뀌면 Wintainer는 PC를 다시 확인한 뒤에 VM을 켭니다.
 - Wintainer 이미지가 있는 동안 Windows 누적 업데이트가 오류 0x8000ffff로 실패할 수 있습니다. PC에 컨테이너 레이어가 둘 이상이면 Windows가 설치를 포기하기 때문입니다. `wintainer yield -Execute`로 이미지를 지우면 업데이트가 설치되고, 다음 `run`이 이미지를 다시 준비합니다. 첫 `run` 뒤에 이 일을 알아서 해도 되는지 한 번 묻습니다. [누적 업데이트와 레이어](docs/platform-support.md#누적-업데이트와-레이어)를 보세요.
+- 보관 VM은 그것을 만든 Wintainer 이미지에 묶여 있습니다. 보관 VM이 있는 동안에는 `yield`가 그 이미지를 지우지 못해서, 막힌 누적 업데이트는 `wintainer rm`으로 보관 VM을 지울 때까지 막혀 있습니다. Windows 업데이트로 빌드가 바뀌면 그 전에 만든 보관 VM은 켜지지 않습니다. 다시 설치할 수 없는 것은 보관 VM에만 두지 마세요.
 - 시작 메뉴와 작업 표시줄이 있는 바탕화면은 한 번에 VM 하나만 가질 수 있습니다. 나머지 VM은 프로그램 창만 보여 줍니다.
 - VM 안에는 앱이 없습니다. 메모장도 없습니다. 이 PC의 프로그램 폴더를 붙이거나 VM 안에서 설치해야 합니다.
 - GPU가 없습니다. 게임과 3D 프로그램은 대상이 아닙니다.

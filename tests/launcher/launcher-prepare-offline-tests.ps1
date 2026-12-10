@@ -12,7 +12,7 @@ $tokens = $null; $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw "parse errors: $($errors[0].Message)" }
 foreach ($name in 'L', 'Get-ImageKeys', 'Get-InUseImage', 'Get-OldImageKeys', 'Test-ImageLayerGone', 'Get-LayerPolicy', 'Test-LayerPolicy', 'Set-LayerPolicy', 'Get-ImageOrigins',
-                  'Save-ImageOrigin', 'Test-UpdateLeftover', 'Get-AutoCleanCandidates', 'Invoke-AutoClean', 'Get-AutoCleanHold', 'Get-RecentQualifyFailure',
+                  'Save-ImageOrigin', 'Test-UpdateLeftover', 'Get-AutoCleanCandidates', 'Invoke-AutoClean', 'Get-KeptPins', 'Test-KeptPinned', 'Get-AutoCleanHold', 'Get-RecentQualifyFailure',
                   'Test-TrialConsentNow', 'Get-PrepareState', 'Get-PrepareBackoff', 'Set-PrepareState', 'Invoke-Prepare', 'Open-QualifyLock', 'Wait-PrepareLock',
                   'Invoke-Qualify', 'Wait-ServicingIdle') {
     $f = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
@@ -120,6 +120,15 @@ function Invoke-Cleanup([switch]$Auto) {
 Set-LayerPolicy 'off' 'option'
 $line = Invoke-AutoClean $plan
 Check ($line -match '옛 레이어 3개' -and $line -match '그중 2개는' -and $script:cleanupCalls -eq 0 -and -not $script:autoCleanNotice) 'policy off: the old layers are named, with how many autoclean would take; nothing deleted, no notice'
+# A kept VM (D-20261209-03) holds the image it was made on: that one is no old layer to delete or to tell about.
+$keptDir = Join-Path $Root 'kept'
+New-Item -ItemType Directory -Force -Path $keptDir | Out-Null
+[IO.File]::WriteAllText((Join-Path $keptDir 'vm-dev.json'), (@{ kind = 'dbi.kept-vm'; name = 'dev'; state = 'stopped'; image_key = $k1 } | ConvertTo-Json))
+$line = Invoke-AutoClean $plan
+Check ($line -match '옛 레이어 2개' -and $line -match '그중 1개는' -and $script:cleanupCalls -eq 0) "an old image a kept VM was made on is not counted among the old layers ($line)"
+[IO.File]::WriteAllText((Join-Path $keptDir 'vm-bad.json'), '{ not json')
+Check ((Invoke-AutoClean $plan) -eq '' -and $script:cleanupCalls -eq 0) 'while a kept record cannot be read every image counts as held'
+Remove-Item -LiteralPath $keptDir -Recurse -Force
 Check ((Invoke-AutoClean $p3) -eq '' -and $script:cleanupCalls -eq 0) 'no image in use: nothing to say'
 Set-LayerPolicy 'on' 'option'
 $script:cleanupResult = [ordered]@{ deleted = @('layer-1', 'layer-2'); deferred = 0; left = 1; reason = ''; record = 'C:\r.json' }

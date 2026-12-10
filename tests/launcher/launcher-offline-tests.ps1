@@ -488,7 +488,8 @@ $params = @($ast.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.U
 $topLevel = @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left -is [Management.Automation.Language.VariableExpressionAst] }, $true) |
     Where-Object { $p = $_.Parent; while ($p -and -not ($p -is [Management.Automation.Language.FunctionDefinitionAst])) { $p = $p.Parent }; -not $p } |
     ForEach-Object { $_.Left.VariablePath.UserPath.ToLowerInvariant() } | Where-Object { $_ -in $params } | Sort-Object -Unique)
-$meant = 'app', 'id', 'nodesktop', 'out', 'root', 'share'
+# name: a kept VM's name is its VM's name too (start -Resume <name>, D-20261209-03).
+$meant = 'app', 'id', 'name', 'nodesktop', 'out', 'root', 'share'
 Check (@($topLevel | Where-Object { $_ -notin $meant }).Count -eq 0) "outside functions only these parameters are set: $($topLevel -join ', ')"
 $edge = Get-ProgramCommand 'Y:\My App\msedge.exe' 'https://example.com'
 Check ($edge.StartsWith('"Y:\My App\msedge.exe" --allow-run-as-system') -and $edge.EndsWith(' https://example.com')) 'Edge: its switches, then the arguments'

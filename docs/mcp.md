@@ -42,7 +42,8 @@ claude mcp add wintainer '--' powershell.exe -NoProfile -ExecutionPolicy Bypass 
 | 옵션 | 뜻 |
 |---|---|
 | `-AllowHostPath 폴더[;폴더...]` | AI에게 열어 줄 이 PC의 폴더. 빼면 이 PC의 경로를 모두 거부한다. [아래](#이-pc의-경로--allowhostpath) |
-| `-MaxVms N` | 켜진 VM이 N개에 이르면 `vm_run`이 새 VM을 켜지 않는다. 기본 4(1~64). VM마다 이 PC의 메모리를 쓰기 때문이다 |
+| `-AllowKeptRemove` | 보관 VM을 디스크까지 지우는 도구 `vm_remove`를 내놓는다. 이 옵션이 없으면 서버에 그 도구가 없고, 보관 VM은 사람이 지운다(`wintainer rm <이름>`) |
+| `-MaxVms N` | 켜진 VM이 N개에 이르면 `vm_run`과 `vm_start`가 VM을 켜지 않는다. 기본 4(1~64). VM마다 이 PC의 메모리를 쓰기 때문이다 |
 | `-MaxMemoryGb N` | `vm_run`이 VM 하나에 줄 수 있는 메모리의 최대(GB). 기본 128(1~128). 4보다 작게 주면, 메모리를 따로 정하지 않은 VM도 4GB 대신 이 값으로 켠다 |
 | `-MaxOutputChars N` | `vm_exec`가 돌려주는 표준 출력과 표준 오류 각각의 최대 글자 수. 기본 60000. 더 길면 가운데를 잘라 낸다 |
 | `-ExecDefaultSeconds N` | `vm_exec`가 시간을 따로 받지 않았을 때 프로그램에 주는 시간(초). 기본 120 |
@@ -89,13 +90,15 @@ PowerShell에 직접 입력할 때(위의 `claude mcp add` 같은 경우)는 `;`
 
 ## 도구
 
-도구는 17개다. 각각 같은 일을 하는 `wintainer` 명령이 있다([명령](cli.md)).
+도구는 18개이고, 서버를 `-AllowKeptRemove`로 띄우면 19개다. 각각 같은 일을 하는 `wintainer` 명령이 있다([명령](cli.md)).
 
 | 도구 | 하는 일 | 같은 명령 |
 |---|---|---|
 | `vm_list` | VM 목록 | `ps` |
 | `vm_run` | 새 VM을 켠다. 기본으로 이 PC에 창을 열지 않는다. 켜진 VM이 `-MaxVms`개에 이르면 켜지 않는다. VM이 켜지면 바로 답하고, 답의 `desktop`이 바탕화면 상태를 알려 준다([아래](#vm_run의-답과-바탕화면)) | `run` |
-| `vm_stop` | VM을 끈다. VM 안의 것은 사라진다 | `stop` |
+| `vm_start` | 보관 VM을 다시 켠다. `vm_run`에 `keep: true`를 줘서 만든 뒤 꺼 둔 VM이다. 자기 디스크로 켜진다. `keep`을 뺀 `vm_run`의 인자를 받고, 답도 같다 | `start` |
+| `vm_stop` | VM을 끈다. VM 안의 것은 사라진다. 보관 VM은 종료만 되고 디스크가 남는다 | `stop` |
+| `vm_remove` | `-AllowKeptRemove`가 있을 때만. 꺼진 보관 VM을 디스크까지 지운다. 보관 VM의 이름이 아니면 거부한다 | `rm` |
 | `vm_exec` | VM 안에서 프로그램을 실행하고 종료 코드와 출력을 돌려준다. 기본 시간 제한은 120초다(최대 3600초, 서버 옵션으로 바꿀 수 있다) | `exec` |
 | `vm_screenshot` | VM 화면(또는 창 하나)을 찍어 그림으로 돌려준다 | `screenshot` |
 | `vm_windows` | 창 목록(HWND, PID, 제목, 종류, 위치, 크기) | `windows` |
@@ -120,6 +123,7 @@ PowerShell에 직접 입력할 때(위의 `claude mcp add` 같은 경우)는 `;`
 | `vm` | VM 이름이나 ID 앞부분. 옵션이나 경로로 읽힐 수 있는 값은 거부한다: `-`로 시작하는 값, `\ / : * ? " < > \|` 가운데 하나가 든 값. 64자까지 |
 | `vm_path` | VM 안 전체 경로(예: `C:\Users\Public\in.csv`). `.`이나 `..` 부분이 있으면 거부한다 |
 | `name`(`vm_run`) | 새 VM의 이름. `vm`과 같은 규칙 |
+| `name`(`keep: true`인 `vm_run`, `vm_start`, `vm_remove`) | 보관 VM의 이름. `a-z`, `0-9`, `-`, `_`로 1~32자이고 글자나 숫자로 시작한다 |
 | `network_allow`(`vm_run`) | 호스트 이름(`github.com`, `*.example.org`, 뒤에 `:포트`를 붙일 수 있다) |
 | `cwd`(`vm_exec`) | VM 안 전체 경로 |
 | 클립보드 도구의 `vm` | 이름이 `get`이나 `set`인 VM은 거부한다. 명령줄에서 동작과 구별되지 않기 때문이다. ID 앞부분을 쓴다 |
@@ -135,10 +139,10 @@ PowerShell에 직접 입력할 때(위의 `claude mcp add` 같은 경우)는 `;`
 
 | 도구 | 서버가 기다리는 시간(기본) | 바꾸는 서버 옵션 |
 |---|---|---|
-| `vm_run` | 2시간(7200초). PC에서 처음 켤 때는 이미지를 준비하느라 오래 걸린다 | `-RunLimitSeconds` (60~86400) |
+| `vm_run`, `vm_start` | 2시간(7200초). PC에서 처음 켤 때는 이미지를 준비하느라 오래 걸린다 | `-RunLimitSeconds` (60~86400) |
 | `vm_copy_to`, `vm_copy_from` | 1시간(3600초) | `-CopyLimitSeconds` (30~86400) |
 | `vm_exec` | 프로그램의 시간 제한(`timeout_seconds`, 기본 120초)에 3분을 더한 시간 | `-ExecDefaultSeconds`, `-ExecMaxSeconds` (1~86400) |
-| `vm_stop` | 15분(900초) | `-StopLimitSeconds` (30~86400) |
+| `vm_stop`, `vm_remove` | 15분(900초) | `-StopLimitSeconds` (30~86400) |
 | `vm_screenshot` | 5분(300초) | `-ScreenshotLimitSeconds` (10~86400) |
 | `vm_mount` | 5분(300초) | `-MountLimitSeconds` (10~86400) |
 | 그 밖의 도구(`vm_list`, `vm_windows`, 클릭·입력·클립보드) | 2분(120초) | `-ToolLimitSeconds` (5~86400) |
@@ -149,7 +153,9 @@ PowerShell에 직접 입력할 때(위의 `claude mcp add` 같은 경우)는 `;`
 
 ## vm_run의 답과 바탕화면
 
-`vm_run`은 VM이 켜지면 바로 답한다. `vm_exec`는 그때부터 쓸 수 있다. 진짜 바탕화면은 VM이 켜진 뒤 스스로 로그온해서 만들기 때문에 최대 1분쯤 더 걸릴 수 있고, 답의 `desktop`이 그 상태를 알려 준다.
+진짜 바탕화면은 VM이 켜진 뒤 스스로 로그온해서 만들기 때문에 최대 1분쯤 걸리고, 답의 `desktop`이 그 상태를 알려 준다.
+
+서버는 `resolution`으로 다른 크기를 주지 않으면 모든 VM의 화면을 1280x800으로 맞춘다(VM 자체 화면은 640x480이라 작업하기에 너무 작다). 크기는 로그온 뒤에 맞추므로, 크기가 있으면 `vm_run`과 `vm_start`는 바탕화면이 준비되고 화면 크기를 맞춘 뒤에 답한다. 크기가 없을 때만 VM이 켜지자마자 답하며, 명령줄이 그렇게 한다(`--resolution` 없는 `run`).
 
 | `desktop` | 뜻 |
 |---|---|
@@ -160,7 +166,7 @@ PowerShell에 직접 입력할 때(위의 `claude mcp add` 같은 경우)는 `;`
 | `failed` | 로그온이 바탕화면을 만들지 못했다 |
 | `none` | 바탕화면을 요청하지 않았다(`desktop: false`) |
 
-바탕화면이 준비된 뒤에 답을 받으려면 `vm_run`에 `wait_desktop: true`를 준다(명령줄의 `run --wait-desktop`).
+`wait_desktop: true`는 바탕화면이 준비된 뒤에 답하라는 뜻이다(명령줄의 `run --wait-desktop`). 기본 크기 때문에 서버의 답은 이미 바탕화면을 기다린다.
 
 ## 알아 둘 것
 
@@ -180,7 +186,7 @@ PowerShell에 직접 입력할 때(위의 `claude mcp add` 같은 경우)는 `;`
 
 - **관리자 권한은 이 서버만의 것이 아니다.** AI 도구를 관리자로 시작하면 그 도구의 모든 도구가 관리자 권한으로 돈다.
 - **VM에서 오는 것은 모두 믿을 수 없는 글이다.** 프로그램 출력, 창 제목, 클립보드, 스크린샷의 내용이 모델에 간다(제어 문자만 뺀다). 그 안의 글이 모델을 조종하려 할 수 있다.
-- **도구는 이 작업 폴더의 모든 VM에 듣는다.** 이 서버가 켠 VM만이 아니다. 사람이 손으로 켠 VM도 `vm_stop`으로 꺼지고(안의 내용은 사라진다), `vm_exec`와 복사 도구의 대상이 된다.
+- **도구는 이 작업 폴더의 모든 VM에 듣는다.** 이 서버가 켠 VM만이 아니다. 사람이 손으로 켠 VM도 `vm_stop`으로 꺼지고(안의 내용은 사라진다), `vm_exec`와 복사 도구의 대상이 된다. 사람이 만든 보관 VM도 `vm_start`로 켜서 안을 바꿀 수 있다. `-AllowKeptRemove`를 주면 모델이 이 작업 폴더의 보관 VM을 지울 수도 있고, 지운 디스크는 되돌릴 수 없다.
 - **네트워크는 모델이 연다.** `vm_run`의 `network_allow`에 모델이 적은 호스트로 VM이 HTTPS를 열 수 있다.
 - **`-AllowHostPath`로 준 폴더에는 모델이 쓸 수 있다.** 그 폴더를 VM에 쓰기 가능으로 붙일지도 모델이 정한다. VM에서 받은 파일에는 '웹에서 받은 파일' 표시(Mark of the Web)가 없다.
 - **링크 검사는 한 시점에 한다.** 검사한 뒤에 생기거나 바뀐 링크는 보지 못한다.

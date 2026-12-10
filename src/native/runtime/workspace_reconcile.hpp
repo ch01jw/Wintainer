@@ -43,11 +43,14 @@ struct StaleStorageView {
     // runtime::sandbox_wait_reason() is not empty: the user's Windows Sandbox (it creates its containers with
     // the same CmService client id, 32) or CmService preparing a template; asked only right before a delete.
     bool sandbox_running = false;
+    // options.keep_storage: the record is a kept VM's and the storage is that VM's disk. It is never deleted.
+    bool keep_storage = false;
 };
-enum class StaleStorageStep { settle_absent, unsteady, refuse, would_delete, not_expected, unverified_build, sandbox_running, delete_storage };
+enum class StaleStorageStep { settle_absent, unsteady, keep, refuse, would_delete, not_expected, unverified_build, sandbox_running, delete_storage };
 // Pure: the next step for that storage. Absent (the listing and two direct lookups 1 s apart agree): settle
-// without deleting anything, listed or not. Otherwise a delete needs, in order: no refusal, not a dry run,
-// listed by the caller's dry run, an observed build or trial consent, and no Windows Sandbox running.
+// without deleting anything, listed or not. A kept VM's disk that is seen in any way is left as it is (keep),
+// whatever else was found. Otherwise a delete needs, in order: no refusal, not a dry run, listed by the caller's
+// dry run, an observed build or trial consent, and no Windows Sandbox running.
 StaleStorageStep stale_storage_step(const StaleStorageView& view);
 
 // For a record a previous broker left after its VM was created: requires record_image_binding, confirms
@@ -57,6 +60,12 @@ StaleStorageStep stale_storage_step(const StaleStorageView& view);
 // options.trial_unverified_build, never while a Windows Sandbox process runs, and confirms it is gone by
 // direct lookups. A storage already absent is settled without deleting anything (no expectation needed);
 // the order of these checks is stale_storage_step.
+// options.keep_storage (a kept VM's record): once the VM is confirmed gone, a storage the service still has is
+// left as it is and the record settles with storage "kept"; nothing is deleted, so neither the image binding
+// nor the assessment is required (both are reported; storage_unverified says one of them did not hold). The
+// next start of the kept VM checks the disk again before it opens it.
+// options.absent_settles_unbound (removing a kept VM): a record that does not name everything, or whose image
+// is not this root's any more, still settles when its storage is not registered at all (storage "absent").
 // Returns {settled, vm, storage, reason, ...}; a dry run {would_settle, would_delete_storage, ...}.
 Json reconcile_stale_runtime(const fs::path& root, const Json& record, const Json& options);
 

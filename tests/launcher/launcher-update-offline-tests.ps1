@@ -28,7 +28,7 @@ foreach ($text in @(Get-FunctionText $corePath @('L', 'Get-ImageKeys', 'Get-Laye
     'Read-LogTail', 'Get-UpdateAgentOutcome', 'Get-StagedCumulativeUpdate', 'Get-UpdateBlock', 'Get-UpdateBlockLine', 'Get-UpdateYieldRecord',
     'Get-UpdateYieldTime', 'Save-UpdateYieldRecord', 'Get-UpdateActivityHold', 'Get-UpdateYieldBar', 'Get-UpdateYieldWait', 'Get-UpdateYieldHold',
     'Get-UpdateBlockAdvice', 'Get-UpdateStartNotice', 'Invoke-UpdateYield', 'Get-LayerOutlook',
-    'Get-FailedBuild', 'Get-FailedBuildAdvice', 'Get-ImageLimitAdvice', 'Get-ImageLimitHold', 'Invoke-Cleanup', 'Invoke-Prepare', 'Open-QualifyLock',
+    'Get-FailedBuild', 'Get-FailedBuildAdvice', 'Get-ImageLimitAdvice', 'Get-ImageLimitHold', 'Invoke-Cleanup', 'Get-KeptPins', 'Test-KeptPinned', 'Get-KeptStateText', 'Invoke-Prepare', 'Open-QualifyLock',
     'Get-PrepareState', 'Set-PrepareState', 'Get-InUseImage', 'Get-OldImageKeys', 'Test-ImageLayerGone', 'Get-ImageOrigins', 'Test-UpdateLeftover'))) { . ([scriptblock]::Create($text)) }
 $testArea = [IO.Path]::GetFullPath((Join-Path $(if ($env:DBI_TEST_OUTPUT) { $env:DBI_TEST_OUTPUT } else { Join-Path $PSScriptRoot '..\..\tmp\test-output' }) ('launcher-update-' + [guid]::NewGuid().ToString('N').Substring(0, 8))))
 New-Item -ItemType Directory -Force -Path $testArea | Out-Null
@@ -562,6 +562,38 @@ Set-LayerPolicy 'on' 'option' $true
 $script:images = $allImages; & $resetLayers
 $null = Invoke-Cleanup -Auto 6>&1
 Check ($script:retired -notcontains 'layer-current' -and $script:retired -notcontains 'layer-half' -and $script:retired -notcontains 'layer-no-origin') 'the policy without a waiting update never takes the image in use, a half-made one or one without an origin'
+
+# ---- kept VMs hold their image (D-20261209-03) ----
+$withoutKept = @($script:retired)
+$keptDir = Join-Path $Root 'kept'
+New-Item -ItemType Directory -Force -Path $keptDir | Out-Null
+[IO.File]::WriteAllText((Join-Path $keptDir 'vm-dev.json'), (@{ kind = 'dbi.kept-vm'; name = 'dev'; state = 'stopped'; image_key = $kOld } | ConvertTo-Json))
+$script:images = $allImages; & $resetLayers
+$null = Invoke-Cleanup -Auto 6>&1
+Check ($withoutKept -contains 'layer-old' -and $script:retired -notcontains 'layer-old' -and $script:retired.Count -eq ($withoutKept.Count - 1)) "the policy's cleanup leaves the old image a kept VM was made on, and takes the rest as before"
+& $resetLayers
+$plain = (Invoke-Cleanup 6>&1 | Out-String)
+Check ($plain -match '지울 레이어 3개' -and $plain -match '보관 VM이 쓰는 이미지 — 남김' -and $plain -match '보관 VM dev' -and $plain -match '이미지 1개는 지우지 않습니다' -and -not $script:retired.Count) "a person's cleanup lists the kept VM and keeps its image"
+$shown = (Invoke-Cleanup -Yield 6>&1 | Out-String)
+Check ($shown -match '누적 업데이트는 계속 막힙니다' -and $shown -match 'rm' -and -not $script:retired.Count) "a person's yield beside a kept VM says the update stays blocked until the kept VM is removed"
+$Execute = $true
+$threw = ''; try { $null = Invoke-Cleanup -Yield 6>&1 } catch { $threw = $_.Exception.Message }
+Check ($threw -match '누적 업데이트는 계속 막힙니다' -and -not $script:retired.Count) 'and with -Execute it deletes nothing: a yield that leaves a layer would not unblock the update'
+$All = $true
+$threw = ''; try { $null = Invoke-Cleanup 6>&1 } catch { $threw = $_.Exception.Message }
+Check ($threw -match '전체 제거를 하지 않습니다' -and -not $script:retired.Count -and (Test-Path -LiteralPath $Root)) 'a full removal is refused while a kept VM exists (its disk would lose its record)'
+$All = $false; $Execute = $false
+$script:updateYieldTarget = '26100.9974.1.23'
+$script:images = @($allImages | Where-Object { $_.Key -notin $kHalf, $kPlain }); & $resetLayers
+$null = Invoke-Cleanup -Auto -Yield 6>&1
+Check (-not $script:retired.Count -and $script:autoCleanResult.reason -eq 'kept_vms' -and (@($script:autoCleanResult.kept) -join ',') -eq 'dev' -and (Test-LayerPolicy)) "the policy's yield deletes nothing while a kept VM exists, and says which"
+$script:updateYieldTarget = ''
+[IO.File]::WriteAllText((Join-Path $keptDir 'vm-bad.json'), '{ not json')
+$script:images = $allImages; & $resetLayers
+$plain = (Invoke-Cleanup 6>&1 | Out-String)
+Check ($plain -match '지울 레이어 0개' -and $plain -match '보관 VM bad') 'while a kept record cannot be read no image is a target'
+Remove-Item -LiteralPath $keptDir -Recurse -Force
+$script:images = $allImages; & $resetLayers
 
 # ---- a failed image preparation ----
 $images = Join-Path $Root 'images'

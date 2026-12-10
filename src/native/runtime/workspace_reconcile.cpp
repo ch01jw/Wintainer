@@ -15,8 +15,7 @@
 
 namespace dbi::workspace {
 namespace {
-// HCS_E_SYSTEM_NOT_FOUND: the platform does not know a compute system with that id.
-constexpr long kHcsSystemNotFound = static_cast<long>(0x8037010Eu);
+using runtime::kHcsSystemNotFound;
 
 std::string lower(std::string value) {
     if (value.size() == 38 && value.front() == '{' && value.back() == '}') value = value.substr(1, 36);
@@ -107,6 +106,8 @@ Json record_image_binding(const fs::path& root, const Json& record) {
         if (lower(image->layer_id) != layer) return {{"bound", false}, {"reason", "layer_differs"}};
     } catch (const Error& error) {
         return {{"bound", false}, {"reason", error.code()}};
+    } catch (const std::exception&) {
+        return {{"bound", false}, {"reason", "image_cache_unreadable"}};
     }
     return {{"bound", true}};
 }
@@ -118,6 +119,8 @@ bool stale_storage_delete_observed_on(std::string_view build_ubr) { return build
 StaleStorageStep stale_storage_step(const StaleStorageView& view) {
     if (!view.listed_present && !view.lookup_present)
         return view.lookup_again_present ? StaleStorageStep::unsteady : StaleStorageStep::settle_absent;
+    // A kept VM's disk: nothing below this line (a refusal, a delete) is reached.
+    if (view.keep_storage) return StaleStorageStep::keep;
     if (view.refused || !view.listed_present) return StaleStorageStep::refuse;
     if (view.dry_run) return StaleStorageStep::would_delete;
     if (!view.expected) return StaleStorageStep::not_expected;
@@ -132,12 +135,36 @@ Json reconcile_stale_runtime(const fs::path& root, const Json& record, const Jso
     if (dry_run) result["would_settle"] = false;
     const auto container = text_field(record, "container_id"), storage = text_field(record, "storage_id"),
                layer = text_field(record, "layer_id");
-    if (!valid_id(container) || !valid_id(storage) || !valid_id(layer)) {
+    // Removing a kept VM (options.absent_settles_unbound): a record that does not name everything, or whose image
+    // is no longer this root's, still settles when its storage is not registered at all. Nothing is deleted then,
+    // whatever the image; the listing and two direct lookups 1 s apart must agree.
+    const auto settles_absent = [&] {
+        if (!options.value("absent_settles_unbound", false) || !valid_id(storage)) return false;
+        StaleStorageView seen;
+        seen.listed_present = assess_stale_storage(read_service_state(), storage, std::string()).value("present", false);
+        seen.lookup_present = seen.lookup_again_present = service_entry_present("storage", storage);
+        if (!seen.listed_present && !seen.lookup_present) {
+            Sleep(1000);
+            seen.lookup_again_present = service_entry_present("storage", storage);
+        }
+        if (stale_storage_step(seen) != StaleStorageStep::settle_absent) return false;
+        result["storage"] = "absent";
+        result["reason"] = "storage_absent";
+        result[dry_run ? "would_settle" : "settled"] = true;
+        return true;
+    };
+    // A kept VM's record (D-20261209-03) deletes nothing here: it needs the VM's id to see that the VM is gone,
+    // and its storage's to look for the disk. The layer and the image binding are reported, not required.
+    const bool keep = options.value("keep_storage", false);
+    if (!valid_id(container) || !valid_id(storage) || (!keep && !valid_id(layer))) {
+        if (settles_absent()) return result;
         result["reason"] = "record_identity_incomplete";
         return result;
     }
     result["binding"] = record_image_binding(root, record);
-    if (!result["binding"].value("bound", false)) {
+    const bool bound = result["binding"].value("bound", false);
+    if (!bound && !keep) {
+        if (settles_absent()) return result;
         result["reason"] = "record_not_bound_to_image";
         return result;
     }
@@ -184,6 +211,7 @@ Json reconcile_stale_runtime(const fs::path& root, const Json& record, const Jso
     view.dry_run = dry_run;
     view.expected = options.value("storage_expected", false);  // set by Manager::reconcile from expect_storages
     view.trial = trial;
+    view.keep_storage = keep;
     // Deleting a storage a dead broker left, through a handle opened by id, is observed on the builds
     // stale_storage_delete_observed_on lists; elsewhere the request must accept that (D-20261028-01 style).
     if (view.listed_present && !view.refused) {
@@ -202,6 +230,14 @@ Json reconcile_stale_runtime(const fs::path& root, const Json& record, const Jso
     switch (step) {
     case StaleStorageStep::settle_absent:
         result["storage"] = "absent";
+        result[dry_run ? "would_settle" : "settled"] = true;
+        return result;
+    case StaleStorageStep::keep:
+        // The kept VM's VM is gone and its disk is left as it is. A disk the assessment would not take for this
+        // record's own (or an image that is no longer this root's) settles too: the record would otherwise wait
+        // for ever with nothing to delete, and the next start checks the disk before it opens it.
+        result["storage"] = "kept";
+        if (view.refused || !view.listed_present || !bound) result["storage_unverified"] = true;
         result[dry_run ? "would_settle" : "settled"] = true;
         return result;
     case StaleStorageStep::unsteady:

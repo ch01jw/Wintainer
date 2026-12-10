@@ -5,6 +5,9 @@
 #include "runtime/workspace_view.hpp"
 #include "runtime/workspace_viewer.hpp"
 #include <atomic>
+#include <cstdlib>
+#include <fstream>
+#include <functional>
 #include <iostream>
 #include <map>
 
@@ -1853,6 +1856,664 @@ int main() {
             check(call_broker(pipe_root, {{"method", "shutdown"}}).at("ok").get<bool>(), "viewer fixture broker shuts down idle");
             server.join();
             if (server_error) std::rethrow_exception(server_error);
+        }
+        {
+            // Kept VMs (D-20261209-03): the disk of a VM stays when it ends, and a later start runs on it again.
+            check(valid_kept_name("dev") && valid_kept_name("a-1_b") && valid_kept_name(std::string(32, 'a')) && valid_kept_name("9x") &&
+                  !valid_kept_name("") && !valid_kept_name("Dev") && !valid_kept_name("-dev") && !valid_kept_name("_dev") &&
+                  !valid_kept_name("a b") && !valid_kept_name("a.b") && !valid_kept_name("..") && !valid_kept_name("a\\b") &&
+                  !valid_kept_name(std::string(33, 'a')), "a kept VM name is 1 to 32 of a-z, 0-9, '-' and '_'");
+            {
+                const auto ended = [](const char* state, Json fields) {
+                    Json record{{"state", state}};
+                    for (auto& [key, value] : fields.items()) record[key] = value;
+                    return record;
+                };
+                check(kept_target(ended("Stopped", {{"storage_kept", true}})) == "stopped" && kept_target(ended("Stopped", Json::object())) == "drop" &&
+                      kept_target(ended("Failed", {{"storage_kept", false}})) == "drop" &&
+                      kept_target(ended("Failed", {{"kept", {{"settled_as", "lost"}}}})) == "lost" &&
+                      kept_target(ended("Stopped", {{"storage_kept", true}, {"kept", {{"settled_as", "drop"}}}})) == "drop",
+                      "an ended workspace's kept VM: what a reconcile found, else whether the lifetime held the storage back");
+                check(kept_target(ended("NeedsReconcile", {{"container_id", "vm"}})) == "needs_reconcile" &&
+                      kept_target(ended("NeedsReconcile", {{"container_id", nullptr}})) == "drop" &&
+                      kept_target(ended("NeedsReconcile", {{"kept", {{"mode", "resume"}, {"settled_as", "stopped"}}}})) == "drop" &&
+                      kept_target(ended("NeedsReconcile", {{"storage_id", "disk"}})) == "needs_reconcile" &&
+                      kept_target(ended("NeedsReconcile", {{"storage_id", "disk"}, {"kept", {{"mode", "resume"}}}})) == "needs_reconcile",
+                      "a cut-off workspace's kept VM waits for the reconcile unless no VM and no storage is on record");
+                check(kept_after_reconcile("Stopped", "kept", false, true) == "stopped" && kept_after_reconcile("Failed", "kept", true, true) == "stopped" &&
+                      kept_after_reconcile("Stopped", "absent", true, true) == "lost" && kept_after_reconcile("Stopped", "absent", true, false) == "lost" &&
+                      kept_after_reconcile("Stopped", "absent", false, true) == "lost" && kept_after_reconcile("Stopped", "absent", false, false) == "drop" &&
+                      kept_after_reconcile("Failed", "", false, true) == "drop" && kept_after_reconcile("Failed", "", true, true) == "drop",
+                      "after a reconcile: a disk left is stopped, a disk gone is lost unless the kept VM was new and never ran");
+            }
+            const auto kept_root = parent / dbi::wide(new_id());
+            const std::string layer = new_id(), image_key(64, 'c');
+            std::mutex seen_mutex;
+            std::vector<Json> seen;  // the work requests the runner got
+            std::atomic<bool> guest_shutdown{false}, never_runs{false}, unclean{false}, throws_early{false}, open_fails{false};
+            std::function<void()> before_storage;  // what a test does right before the storage is published
+            std::set<std::string> absent_disks;    // storages the fake reconciler finds no trace of
+            const auto runner = [&](const Json& request, std::stop_token stop, const Events& events) -> Json {
+                { std::lock_guard lock(seen_mutex); seen.push_back(request); }
+                // A failure that is not the product's own error, before anything is made (a file that cannot be read).
+                if (throws_early) throw std::runtime_error("synthetic");
+                const bool reopening = request.contains("kept");
+                // As the runner: a kept VM that starts again names its image without an open preparation.
+                if (reopening) events({{"phase", "kept_image_opened"}, {"image_key", image_key}, {"image_cache_directory", "images"}});
+                else events({{"phase", "image_preparation_pending"}, {"image_key", image_key}, {"image_cache_directory", "images"}});
+                events({{"phase", "prepared"}, {"image_id", "image"}, {"layer_id", layer}});
+                events({{"phase", "creating"}});
+                // The storage could not be opened (or made): nothing exists.
+                if (open_fails)
+                    return Json{{"error", {{"code", "create_storage_failed"}, {"message", "synthetic"}}}, {"cleaned_up", true},
+                                {"storage_kept", false}};
+                const auto storage = reopening ? request["kept"].at("storage_id").get<std::string>() : new_id();
+                const auto container = new_id();
+                // As the lifetime: the VM's id is published with its storage's, before the VM is asked for. When
+                // that event is refused the VM is never asked for: a new storage is deleted, an opened one left.
+                if (before_storage) before_storage();
+                try { events({{"phase", "storage_created"}, {"storage_id", storage}, {"layer_id", layer}, {"container_id", container}}); }
+                catch (const std::exception&) {
+                    return Json{{"error", {{"code", "event_refused"}, {"message", "synthetic"}}}, {"cleaned_up", true},
+                                {"storage_kept", reopening}};
+                }
+                // As the lifetime: a storage that was there before is never deleted, a new one only stays once its VM ran.
+                if (never_runs)
+                    return Json{{"error", {{"code", "create_container_failed"}, {"message", "synthetic"}}}, {"cleaned_up", true},
+                                {"storage_kept", reopening}};
+                events({{"phase", "created"}, {"container_id", container}});
+                events({{"phase", "running"}, {"container_id", container}});
+                while (!stop.stop_requested() && !guest_shutdown) Sleep(5);
+                Json result{{"container_created", true}, {"cleaned_up", !unclean.load()}, {"storage_kept", request.value("keep", false)}};
+                if (!stop.stop_requested()) {
+                    events({{"phase", "guest_ended"}, {"container_id", container}});
+                    result["guest_ended"] = true;
+                }
+                events({{"phase", "releasing"}, {"container_id", container}});
+                return result;
+            };
+            std::vector<Json> reconciled;  // {record, options} of every reconciler call
+            bool delete_works = true;
+            std::function<void()> during_reconcile;  // what a test does while the reconciler runs
+            const auto reconciler = [&](const Json& record, const Json& options) -> Json {
+                reconciled.push_back({{"record", record}, {"options", options}});
+                if (during_reconcile) during_reconcile();
+                const bool dry_run = options.value("dry_run", false);
+                if (record.contains("storage_id") && record["storage_id"].is_string() && absent_disks.contains(record["storage_id"].get<std::string>()))
+                    return dry_run ? Json{{"would_settle", true}, {"storage", "absent"}} : Json{{"settled", true}, {"vm", "absent"}, {"storage", "absent"}};
+                if (options.value("keep_storage", false))
+                    return dry_run ? Json{{"would_settle", true}, {"storage", "kept"}} : Json{{"settled", true}, {"vm", "absent"}, {"storage", "kept"}};
+                if (dry_run) return {{"would_settle", true}, {"would_delete_storage", record.at("storage_id")}};
+                return delete_works ? Json{{"settled", true}, {"storage", "deleted"}}
+                                    : Json{{"settled", false}, {"storage", "delete_failed"}, {"reason", "storage_delete_failed"}};
+            };
+            const auto kept_path = kept_root / L"kept" / L"vm-dev.json";
+            std::string disk, first_workspace, last_workspace, last_container;
+            {
+                Manager manager(kept_root, owner.sid, runner, {}, {}, reconciler);
+                const auto code_of = [&](Json request) {
+                    try { (void)manager.dispatch(request, owner.sid); }
+                    catch (const dbi::Error& error) { return std::string(error.code()); }
+                    return std::string("accepted");
+                };
+                const auto start = [&](Json fields) {
+                    Json request{{"method", "start"}};
+                    for (auto& [key, value] : fields.items()) request[key] = value;
+                    return request;
+                };
+                const auto kept_rows = [&] { return manager.dispatch({{"method", "kept_list"}}, owner.sid).at("kept"); };
+                check(code_of(start({{"keep_as", "Dev"}})) == "invalid_request" && code_of(start({{"keep_as", 7}})) == "invalid_request" &&
+                      code_of(start({{"resume", "../x"}})) == "invalid_request" &&
+                      code_of(start({{"keep_as", "a"}, {"resume", "b"}})) == "invalid_request" &&
+                      code_of(start({{"keep_as", "a"}, {"kernel_debug", true}, {"kernel_debug_consent", true}})) == "invalid_request",
+                      "a bad name, both at once, or kernel debugging with a kept VM is refused");
+                check(code_of(start({{"resume", "dev"}})) == "kept_not_found" && kept_rows().empty() &&
+                      manager.dispatch({{"method", "list"}}, owner.sid)["workspaces"].empty() && seen.empty(),
+                      "starting a kept VM that does not exist is refused and leaves nothing");
+                first_workspace = manager.dispatch(start({{"keep_as", "dev"}, {"label", "first"}}), owner.sid).at("id").get<std::string>();
+                auto running = wait_for(manager, owner.sid, first_workspace, "Running");
+                disk = running.at("storage_id").get<std::string>();
+                auto rows = kept_rows();
+                check(running["kept"] == Json{{"name", "dev"}, {"mode", "create"}} && seen.size() == 1 && seen[0].value("keep", false) &&
+                      !seen[0].contains("kept"), "a new kept VM starts like any workspace, asked to keep its storage");
+                check(rows.size() == 1 && rows[0]["name"] == "dev" && rows[0]["state"] == "running" && rows[0]["storage_id"] == disk &&
+                      rows[0]["layer_id"] == layer && rows[0]["image_key"] == image_key && rows[0]["workspace_id"] == first_workspace &&
+                      rows[0]["last_container_id"] == running["container_id"] && rows[0]["starts"] == 1 && rows[0]["viewer"] == false &&
+                      rows[0]["workspace_state"] == "Running" && rows[0]["owner_sid"] == owner.sid,
+                      "the kept VM's record names its disk, layer, image and the workspace that runs it");
+                check(code_of(start({{"keep_as", "dev"}})) == "kept_exists" && code_of(start({{"resume", "dev"}})) == "kept_in_use" &&
+                      code_of({{"method", "kept_remove"}, {"name", "dev"}}) == "kept_in_use" && seen.size() == 1,
+                      "a running kept VM is neither made again, started twice nor removed");
+                manager.dispatch({{"method", "stop"}, {"id", first_workspace}}, owner.sid);
+                auto stopped = wait_for(manager, owner.sid, first_workspace, "Stopped");
+                rows = kept_rows();
+                check(stopped["storage_kept"] == true && stopped["cleanup_confirmed"] == true && rows[0]["state"] == "stopped" &&
+                      rows[0]["ended_by"] == "stop" && rows[0]["storage_id"] == disk && rows[0]["workspace_state"] == "Stopped" &&
+                      dbi::read_json(kept_path)["state"] == "stopped", "a stop leaves the kept VM stopped with its disk");
+                check(read_kept_records(kept_root).size() == 1 && read_kept_records(kept_root)[0]["name"] == "dev" &&
+                      read_kept_records(parent / dbi::wide(new_id())).empty(), "the records are listed without a broker too");
+                check(code_of(start({{"resume", "dev"}, {"viewer", true}})) == "kept_viewer_mismatch" && seen.size() == 1,
+                      "a kept VM is started with the image kind it was made with");
+                // Started again: the runner is told the disk, and nothing but the kept VM's own record says which.
+                const auto second = manager.dispatch(start({{"resume", "dev"}, {"memory_mb", 4096}}), owner.sid).at("id").get<std::string>();
+                running = wait_for(manager, owner.sid, second, "Running");
+                rows = kept_rows();
+                check(second != first_workspace && running["storage_id"] == disk && running["kept"]["mode"] == "resume" &&
+                      running["kept"]["storage_id"] == disk && running["memory_mb"] == 4096 && seen.size() == 2 &&
+                      seen[1].value("keep", false) && seen[1]["kept"] == Json{{"storage_id", disk}, {"layer_id", layer}, {"image_key", image_key}},
+                      "a kept VM starts again on its own disk, as a new workspace");
+                check(rows.size() == 1 && rows[0]["state"] == "running" && rows[0]["workspace_id"] == second && rows[0]["starts"] == 2 &&
+                      rows[0]["last_container_id"] == running["container_id"], "its record follows the new workspace");
+                // The guest shuts itself down: an ordinary end, not a failure.
+                guest_shutdown = true;
+                stopped = wait_for(manager, owner.sid, second, "Stopped");
+                guest_shutdown = false;
+                rows = kept_rows();
+                check(stopped["ended_by"] == "guest_shutdown" && stopped["storage_kept"] == true && stopped["cleanup_confirmed"] == true &&
+                      rows[0]["state"] == "stopped" && rows[0]["ended_by"] == "guest_shutdown",
+                      "a shutdown from inside the guest ends the workspace as stopped and keeps the disk");
+                // A start that fails before the VM runs: a new kept VM never came to be, an existing one is as it was.
+                never_runs = true;
+                const auto failed_new = manager.dispatch(start({{"keep_as", "tmp"}}), owner.sid).at("id").get<std::string>();
+                check(wait_for(manager, owner.sid, failed_new, "Failed")["storage_kept"] == false && kept_rows().size() == 1 &&
+                      !dbi::fs::exists(kept_root / L"kept" / L"vm-tmp.json"), "a new kept VM whose VM never ran leaves no kept VM");
+                const auto failed_old = manager.dispatch(start({{"resume", "dev"}}), owner.sid).at("id").get<std::string>();
+                check(wait_for(manager, owner.sid, failed_old, "Failed")["storage_kept"] == true, "a failed start of a kept VM says its disk stays");
+                never_runs = false;
+                rows = kept_rows();
+                check(rows[0]["state"] == "stopped" && rows[0]["storage_id"] == disk && rows[0]["ended_by"] == "failed" && rows[0]["starts"] == 3,
+                      "a kept VM whose start failed is stopped with the disk it had");
+                // A start that fails before anything is made, with an error that is not the product's own: the
+                // workspace failed and the kept VM is as it was, not left waiting for a reconcile.
+                throws_early = true;
+                const auto threw = manager.dispatch(start({{"resume", "dev"}}), owner.sid).at("id").get<std::string>();
+                const auto threw_record = wait_for(manager, owner.sid, threw, "Failed");
+                throws_early = false;
+                check(threw_record["result"]["error"]["code"] == "backend_failed" && kept_rows()[0]["state"] == "stopped" &&
+                      kept_rows()[0]["storage_id"] == disk, "a kept VM whose start failed before creation is stopped, not left for a reconcile");
+                open_fails = true;
+                const auto unopened = manager.dispatch(start({{"resume", "dev"}}), owner.sid).at("id").get<std::string>();
+                check(wait_for(manager, owner.sid, unopened, "Failed")["cleanup_confirmed"] == true && kept_rows()[0]["state"] == "stopped" &&
+                      kept_rows()[0]["storage_id"] == disk, "a kept VM whose disk could not be opened is stopped with its record as it was");
+                open_fails = false;
+                // An end that could not be confirmed: the kept VM waits for the reconcile, which keeps the disk.
+                unclean = true;
+                last_workspace = manager.dispatch(start({{"resume", "dev"}}), owner.sid).at("id").get<std::string>();
+                last_container = wait_for(manager, owner.sid, last_workspace, "Running").at("container_id").get<std::string>();
+                manager.dispatch({{"method", "stop"}, {"id", last_workspace}}, owner.sid);
+                check(wait_for(manager, owner.sid, last_workspace, "NeedsReconcile")["cleanup_confirmed"] == false &&
+                      kept_rows()[0]["state"] == "needs_reconcile" && code_of(start({{"resume", "dev"}})) == "kept_needs_reconcile",
+                      "a kept VM whose end is not confirmed is not started until it is settled");
+                unclean = false;
+                const auto preview = manager.dispatch({{"method", "reconcile"}, {"dry_run", true}}, owner.sid)["records"];
+                check(preview.size() == 1 && preview[0]["outcome"]["storage"] == "kept" && !preview[0]["outcome"].contains("would_delete_storage") &&
+                      reconciled.back()["options"]["keep_storage"] == true && kept_rows()[0]["state"] == "needs_reconcile",
+                      "the reconcile of a kept VM's record names no storage to delete");
+                const auto settled = manager.dispatch({{"method", "reconcile"}, {"expect_storages", Json::array()}}, owner.sid)["records"];
+                rows = kept_rows();
+                check(settled.size() == 1 && settled[0]["settled"] == true && settled[0]["kept"] == "dev" &&
+                      manager.dispatch({{"method", "status"}, {"id", last_workspace}}, owner.sid)["state"] == "Stopped" &&
+                      rows[0]["state"] == "stopped" && rows[0]["ended_by"] == "previous_broker_ended" && rows[0]["storage_id"] == disk,
+                      "settling keeps the disk and the kept VM is stopped again");
+                // A kept record that a failed write left behind (it still says "running" under a workspace that
+                // ended): brought in line when the kept VM is next listed, instead of being taken for ever.
+                auto behind = dbi::read_json(kept_path);
+                behind["state"] = "running";
+                dbi::fs::remove(kept_path);
+                dbi::write_new_json(kept_path, behind);
+                check(kept_rows()[0]["state"] == "stopped" && dbi::read_json(kept_path)["state"] == "stopped" &&
+                      dbi::read_json(kept_path)["ended_by"] == "settled_late", "a kept record left behind its ended workspace is brought in line");
+            }
+            {
+                // A broker that ended while the kept VM ran: the record and the kept VM both wait for the reconcile.
+                const auto record_path = kept_root / L"workspaces" / (dbi::wide(last_workspace) + L".json");
+                auto record = dbi::read_json(record_path);
+                record["state"] = "Running";
+                record["cleanup_confirmed"] = false;
+                record.erase("reconciled_by");
+                auto kept = dbi::read_json(kept_path);
+                kept["state"] = "running";
+                dbi::fs::remove(record_path);
+                dbi::write_new_json(record_path, record);
+                dbi::fs::remove(kept_path);
+                dbi::write_new_json(kept_path, kept);
+                reconciled.clear();
+                Manager restarted(kept_root, owner.sid, runner, {}, {}, reconciler);
+                const auto kept_rows = [&] { return restarted.dispatch({{"method", "kept_list"}}, owner.sid).at("kept"); };
+                check(restarted.dispatch({{"method", "status"}, {"id", last_workspace}}, owner.sid)["state"] == "NeedsReconcile" &&
+                      kept_rows()[0]["state"] == "needs_reconcile" && kept_rows()[0]["ended_by"] == "broker_restarted" && reconciled.empty(),
+                      "a broker start marks the kept VM of a cut-off workspace and settles nothing by itself");
+                restarted.dispatch({{"method", "reconcile"}, {"expect_storages", Json::array()}}, owner.sid);
+                check(kept_rows()[0]["state"] == "stopped" && reconciled.size() == 1 && reconciled[0]["options"]["keep_storage"] == true &&
+                      reconciled[0]["record"]["storage_id"] == disk, "after a restart the reconcile keeps the kept VM's disk");
+                // Removing: a dry run changes nothing; the disk goes through the reconciler with the kept VM's own identities.
+                reconciled.clear();
+                const auto dry = restarted.dispatch({{"method", "kept_remove"}, {"name", "dev"}, {"dry_run", true}}, owner.sid);
+                check(dry["dry_run"] == true && dry["would_remove"] == true && dry["removed"] == false && dbi::fs::exists(kept_path) &&
+                      reconciled.size() == 1 && reconciled[0]["options"]["dry_run"] == true, "a dry run of a removal changes nothing");
+                delete_works = false;
+                const auto refused = restarted.dispatch({{"method", "kept_remove"}, {"name", "dev"}}, owner.sid);
+                check(refused["removed"] == false && refused["outcome"]["reason"] == "storage_delete_failed" && dbi::fs::exists(kept_path) &&
+                      kept_rows().size() == 1, "a kept VM whose disk could not be deleted stays on record");
+                delete_works = true;
+                // While the disk is being deleted other requests are answered (the reconciler runs without the
+                // manager's lock), and no start takes the kept VM.
+                std::string during;
+                during_reconcile = [&] {
+                    const auto listed = restarted.dispatch({{"method", "kept_list"}}, owner.sid).at("kept");
+                    during = listed.size() == 1 && listed[0].value("removing", false) ? "marked" : "unmarked";
+                    try { (void)restarted.dispatch({{"method", "start"}, {"resume", "dev"}}, owner.sid); during += "+started"; }
+                    catch (const dbi::Error& error) { during += std::string("+") + error.code(); }
+                };
+                const auto removed = restarted.dispatch({{"method", "kept_remove"}, {"name", "dev"}, {"trial_unverified_build", true}}, owner.sid);
+                during_reconcile = {};
+                const auto& asked = reconciled.back();
+                check(removed["removed"] == true && removed["storage_id"] == disk && !dbi::fs::exists(kept_path) && kept_rows().empty() &&
+                      asked["record"] == Json{{"container_id", last_container}, {"storage_id", disk}, {"layer_id", layer}, {"image_key", image_key}} &&
+                      asked["options"] == Json{{"dry_run", false}, {"trial_unverified_build", true}, {"storage_expected", true},
+                                               {"absent_settles_unbound", true}},
+                      "removing deletes the kept VM's own disk through the reconciler, then its record");
+                check(during == "marked+kept_in_use", "while its disk is being deleted a kept VM is listed as such and cannot be started");
+                bool missing = false;
+                try { (void)restarted.dispatch({{"method", "kept_remove"}, {"name", "dev"}}, owner.sid); }
+                catch (const dbi::Error& error) { missing = error.code() == "kept_not_found"; }
+                check(missing, "a kept VM that is gone cannot be removed again");
+                // The name is free again, and a record of another user is not this broker's.
+                const auto again = restarted.dispatch({{"method", "start"}, {"keep_as", "dev"}}, owner.sid).at("id").get<std::string>();
+                wait_for(restarted, owner.sid, again, "Running");
+                restarted.dispatch({{"method", "stop"}, {"id", again}}, owner.sid);
+                wait_for(restarted, owner.sid, again, "Stopped");
+                auto foreign = dbi::read_json(kept_path);
+                foreign["owner_sid"] = "S-1-0-0";
+                dbi::fs::remove(kept_path);
+                dbi::write_new_json(kept_path, foreign);
+                bool refused_foreign = false;
+                try { (void)restarted.dispatch({{"method", "start"}, {"resume", "dev"}}, owner.sid); }
+                catch (const dbi::Error& error) { refused_foreign = error.code() == "invalid_record"; }
+                check(refused_foreign && kept_rows()[0]["error"] == "invalid_record", "a kept VM record of another user is refused and listed as unreadable");
+            }
+            {
+                // Starts that a broker's end cut off. What decides is whether a VM was ever asked for: the VM's id
+                // is on record before that (with its storage's), so a record without one has no VM.
+                const auto cut_root = parent / dbi::wide(new_id());
+                dbi::fs::create_directories(cut_root / L"workspaces");
+                dbi::fs::create_directories(cut_root / L"kept");
+                const auto write_workspace = [&](const std::string& id, Json fields) {
+                    Json record{{"kind", "dbi.workspace"}, {"schema_version", 1}, {"id", id}, {"owner_sid", owner.sid},
+                                {"created_at", "2026-12-10T00:00:00Z"}, {"updated_at", "2026-12-10T00:00:00Z"},
+                                {"container_id", nullptr}, {"host_shares", Json::array()}, {"label", ""}, {"network", "none"},
+                                {"viewer", false}, {"automation_ready", false}, {"cleanup_confirmed", false}, {"memory_mb", 4096}};
+                    for (auto& [key, value] : fields.items()) record[key] = value;
+                    dbi::write_new_json(cut_root / L"workspaces" / (dbi::wide(id) + L".json"), record);
+                };
+                const auto write_kept = [&](const std::string& name, Json fields) {
+                    Json kept{{"kind", "dbi.kept-vm"}, {"schema_version", 1}, {"name", name}, {"owner_sid", owner.sid},
+                              {"created_at", "2026-12-10T00:00:00Z"}, {"viewer", false}, {"starts", 1}};
+                    for (auto& [key, value] : fields.items()) kept[key] = value;
+                    dbi::write_new_json(cut_root / L"kept" / (L"vm-" + dbi::wide(name) + L".json"), kept);
+                };
+                const std::string resumed = new_id(), preparing = new_id(), ran = new_id();
+                const std::string old_disk = new_id(), ran_disk = new_id(), ran_vm = new_id(), earlier_vm = new_id();
+                // A kept VM that was being started again; the broker ended before its VM was asked for.
+                write_workspace(resumed, {{"state", "Starting"}, {"creation_attempted", true}, {"image_key", image_key}, {"layer_id", layer},
+                                          {"kept", {{"name", "old"}, {"mode", "resume"}, {"storage_id", old_disk}}}});
+                write_kept("old", {{"state", "running"}, {"workspace_id", resumed}, {"storage_id", old_disk}, {"layer_id", layer},
+                                   {"image_key", image_key}, {"last_container_id", earlier_vm}});
+                // A new kept VM whose image was still being prepared.
+                write_workspace(preparing, {{"state", "Preparing"}, {"image_key", image_key}, {"image_preparation_pending", true},
+                                            {"image_cache_directory", "images"}, {"kept", {{"name", "new"}, {"mode", "create"}}}});
+                write_kept("new", {{"state", "creating"}, {"workspace_id", preparing}, {"starts", 0}, {"layer_id", layer}, {"image_key", image_key}});
+                // A new kept VM whose VM ran.
+                write_workspace(ran, {{"state", "Running"}, {"creation_attempted", true}, {"image_key", image_key}, {"layer_id", layer},
+                                      {"storage_id", ran_disk}, {"container_id", ran_vm}, {"kept", {{"name", "ran"}, {"mode", "create"}}}});
+                write_kept("ran", {{"state", "running"}, {"workspace_id", ran}, {"storage_id", ran_disk}, {"layer_id", layer},
+                                   {"image_key", image_key}, {"last_container_id", ran_vm}});
+                reconciled.clear();
+                Manager cut(cut_root, owner.sid, runner, {}, {}, reconciler);
+                const auto kept_of = [&](const std::string& name) {
+                    const auto rows = cut.dispatch({{"method", "kept_list"}}, owner.sid).at("kept");
+                    for (const auto& row : rows)
+                        if (row.value("name", "") == name) return row;
+                    return Json();
+                };
+                check(kept_of("old")["state"] == "stopped" && kept_of("old")["storage_id"] == old_disk && kept_of("old")["ended_by"] == "broker_restarted",
+                      "a kept VM whose restart was cut off before a VM was asked for is stopped with its disk");
+                check(kept_of("new").is_null() && !dbi::fs::exists(cut_root / L"kept" / L"vm-new.json"),
+                      "a new kept VM that never got a disk does not come to be");
+                const auto prepared_only = dbi::read_json(cut_root / L"workspaces" / (dbi::wide(preparing) + L".json"));
+                check(prepared_only.value("layer_id", "") == layer && prepared_only.value("runtime_creation", "") == "not_attempted",
+                      "a layer taken over from the kept record does not make its workspace one that asked for a VM");
+                check(kept_of("ran")["state"] == "needs_reconcile" && reconciled.empty(), "a kept VM whose VM existed waits for the reconcile");
+                const auto preview = cut.dispatch({{"method", "reconcile"}, {"dry_run", true}}, owner.sid)["records"];
+                const auto row_of = [](const Json& rows, const std::string& id) {
+                    for (const auto& row : rows) if (row.value("id", "") == id) return row;
+                    return Json();
+                };
+                check(row_of(preview, resumed)["outcome"]["reason"] == "kept_resume_created_nothing" &&
+                      row_of(preview, resumed)["outcome"]["would_settle"] == true && row_of(preview, ran)["outcome"]["storage"] == "kept" &&
+                      row_of(preview, preparing).is_null() && reconciled.size() == 1 && reconciled[0]["record"]["id"] == ran,
+                      "the cut-off restart needs no look at the platform; only the record that had a VM is asked about");
+                const auto settled = cut.dispatch({{"method", "reconcile"}, {"expect_storages", Json::array()}}, owner.sid)["records"];
+                const auto closed = cut.dispatch({{"method", "status"}, {"id", resumed}}, owner.sid);
+                check(row_of(settled, resumed)["settled"] == true && closed["state"] == "Failed" && closed["cleanup_confirmed"] == true &&
+                      closed["kept"]["settled_as"] == "stopped" && kept_of("old")["state"] == "stopped" &&
+                      cut.dispatch({{"method", "status"}, {"id", ran}}, owner.sid)["state"] == "Stopped" && kept_of("ran")["state"] == "stopped",
+                      "the reconcile closes both records and both kept VMs are stopped with their disks");
+                const auto again = cut.dispatch({{"method", "start"}, {"resume", "old"}}, owner.sid).at("id").get<std::string>();
+                const auto running = wait_for(cut, owner.sid, again, "Running");
+                check(running["storage_id"] == old_disk && kept_of("old")["state"] == "running" && kept_of("old")["workspace_id"] == again,
+                      "after that the kept VM starts on its disk again");
+                const auto prepared_closed = cut.dispatch({{"method", "status"}, {"id", preparing}}, owner.sid);
+                check(prepared_closed["state"] == "Failed" && prepared_closed["reconciled_by"]["image_prepared"] == true &&
+                      prepared_closed["reconciled_by"]["by_workspace"] == again,
+                      "and the record whose image was still being prepared is closed by the next start's prepared event (here a resume's)");
+                // Its disk is one VM's at a time, under whatever name a record names it.
+                write_kept("copy", {{"state", "stopped"}, {"workspace_id", resumed}, {"storage_id", old_disk}, {"layer_id", layer},
+                                    {"image_key", image_key}, {"last_container_id", earlier_vm}});
+                bool refused_copy = false, refused_remove = false;
+                try { (void)cut.dispatch({{"method", "start"}, {"resume", "copy"}}, owner.sid); }
+                catch (const dbi::Error& error) { refused_copy = error.code() == "kept_in_use"; }
+                try { (void)cut.dispatch({{"method", "kept_remove"}, {"name", "copy"}}, owner.sid); }
+                catch (const dbi::Error& error) { refused_remove = error.code() == "kept_in_use"; }
+                check(refused_copy && refused_remove, "a record that names a disk in use is neither started nor removed");
+                cut.dispatch({{"method", "stop"}, {"id", again}}, owner.sid);
+                wait_for(cut, owner.sid, again, "Stopped");
+                // A record that cannot be read is listed as such and stops nothing else.
+                {
+                    std::ofstream broken(cut_root / L"kept" / L"vm-broken.json", std::ios::binary);
+                    broken << "{ not json";
+                }
+                check(kept_of("broken")["error"] == "invalid_record" && kept_of("old")["state"] == "stopped",
+                      "a kept record that is not JSON is listed as unreadable beside the others");
+            }
+            {
+                // More that a broker's end can leave, and records that exist only as files.
+                const auto more_root = parent / dbi::wide(new_id());
+                dbi::fs::create_directories(more_root / L"workspaces");
+                dbi::fs::create_directories(more_root / L"kept");
+                const auto write_workspace = [&](const std::string& id, Json fields) {
+                    Json record{{"kind", "dbi.workspace"}, {"schema_version", 1}, {"id", id}, {"owner_sid", owner.sid},
+                                {"created_at", "2026-12-10T00:00:00Z"}, {"updated_at", "2026-12-10T00:00:00Z"},
+                                {"container_id", nullptr}, {"host_shares", Json::array()}, {"label", ""}, {"network", "none"},
+                                {"viewer", false}, {"automation_ready", false}, {"cleanup_confirmed", false}, {"memory_mb", 4096},
+                                {"creation_attempted", true}, {"image_key", image_key}, {"layer_id", layer}};
+                    for (auto& [key, value] : fields.items()) record[key] = value;
+                    dbi::write_new_json(more_root / L"workspaces" / (dbi::wide(id) + L".json"), record);
+                };
+                const auto write_kept = [&](const std::string& name, Json fields) {
+                    Json kept{{"kind", "dbi.kept-vm"}, {"schema_version", 1}, {"name", name}, {"owner_sid", owner.sid},
+                              {"created_at", "2026-12-10T00:00:00Z"}, {"viewer", false}, {"starts", 0}};
+                    for (auto& [key, value] : fields.items()) kept[key] = value;
+                    dbi::write_new_json(more_root / L"kept" / (L"vm-" + dbi::wide(name) + L".json"), kept);
+                };
+                const std::string half = new_id(), half_disk = new_id(), half_vm = new_id();
+                const std::string gone = new_id(), gone_disk = new_id(), gone_vm = new_id();
+                const std::string fresh = new_id(), fresh_disk = new_id(), fresh_vm = new_id();
+                // A new kept VM: the broker ended after the kept record learned the disk and the VM's id and before
+                // the workspace's own record did.
+                write_workspace(half, {{"state", "Starting"}, {"kept", {{"name", "half"}, {"mode", "create"}}}});
+                write_kept("half", {{"state", "creating"}, {"workspace_id", half}, {"storage_id", half_disk}, {"layer_id", layer},
+                                    {"image_key", image_key}, {"last_container_id", half_vm}});
+                // A kept VM that ran before, started again, and whose disk Windows no longer has.
+                write_workspace(gone, {{"state", "Running"}, {"storage_id", gone_disk}, {"container_id", gone_vm},
+                                       {"kept", {{"name", "gone"}, {"mode", "resume"}, {"storage_id", gone_disk}}}});
+                write_kept("gone", {{"state", "running"}, {"workspace_id", gone}, {"storage_id", gone_disk}, {"layer_id", layer},
+                                    {"image_key", image_key}, {"last_container_id", gone_vm}, {"starts", 3}});
+                // A new kept VM that never ran, and whose disk is gone as well.
+                write_workspace(fresh, {{"state", "Starting"}, {"storage_id", fresh_disk}, {"container_id", fresh_vm},
+                                        {"kept", {{"name", "fresh"}, {"mode", "create"}}}});
+                write_kept("fresh", {{"state", "creating"}, {"workspace_id", fresh}, {"storage_id", fresh_disk}, {"layer_id", layer},
+                                     {"image_key", image_key}, {"last_container_id", fresh_vm}});
+                // Only a file: no workspace of this root names it, and it never got a disk.
+                write_kept("bare", {{"state", "stopped"}, {"workspace_id", new_id()}});
+                // Cut off like "half", but the ids were not taken over when a broker came back (the kept record
+                // could not be read then): the workspace's record is on file as waiting, without ids.
+                const std::string late = new_id(), late_disk = new_id(), late_vm = new_id();
+                write_workspace(late, {{"state", "NeedsReconcile"}, {"kept", {{"name", "late"}, {"mode", "create"}}}});
+                write_kept("late", {{"state", "creating"}, {"workspace_id", late}, {"storage_id", late_disk}, {"layer_id", layer},
+                                    {"image_key", image_key}, {"last_container_id", late_vm}});
+                // And one whose kept record names a disk in a way that cannot be taken over.
+                const std::string odd = new_id();
+                write_workspace(odd, {{"state", "NeedsReconcile"}, {"kept", {{"name", "odd"}, {"mode", "create"}}}});
+                write_kept("odd", {{"state", "creating"}, {"workspace_id", odd}, {"storage_id", "not-an-id"}});
+                // The same, for a workspace that is on record as never having asked for anything.
+                const std::string loose = new_id();
+                write_workspace(loose, {{"state", "NeedsReconcile"}, {"creation_attempted", false}, {"kept", {{"name", "loose"}, {"mode", "create"}}}});
+                write_kept("loose", {{"state", "creating"}, {"workspace_id", loose}, {"storage_id", "not-an-id"}});
+                absent_disks = {gone_disk, fresh_disk};
+                reconciled.clear();
+                Manager more(more_root, owner.sid, runner, {}, {}, reconciler);
+                const auto kept_of = [&](const std::string& name) {
+                    const auto rows = more.dispatch({{"method", "kept_list"}}, owner.sid).at("kept");
+                    for (const auto& row : rows)
+                        if (row.value("name", "") == name) return row;
+                    return Json();
+                };
+                const auto code_of = [&](Json request) {
+                    try { (void)more.dispatch(request, owner.sid); }
+                    catch (const dbi::Error& error) { return std::string(error.code()); }
+                    return std::string("accepted");
+                };
+                const auto adopted = more.dispatch({{"method", "status"}, {"id", half}}, owner.sid);
+                check(adopted["storage_id"] == half_disk && adopted["container_id"] == half_vm && adopted["state"] == "NeedsReconcile" &&
+                      kept_of("half")["state"] == "needs_reconcile" && dbi::fs::exists(more_root / L"kept" / L"vm-half.json"),
+                      "a new kept VM whose workspace record missed the disk takes it from the kept record instead of forgetting it");
+                const auto late_kept = kept_of("late");
+                const auto late_now = more.dispatch({{"method", "status"}, {"id", late}}, owner.sid);
+                check(late_kept["state"] == "needs_reconcile" && late_kept["storage_id"] == late_disk &&
+                      late_now["storage_id"] == late_disk && late_now["container_id"] == late_vm &&
+                      dbi::read_json(more_root / L"workspaces" / (dbi::wide(late) + L".json")).value("storage_id", "") == late_disk,
+                      "ids that were not taken over when the broker came back are taken over when the kept VM is looked at");
+                const auto odd_now = more.dispatch({{"method", "status"}, {"id", odd}}, owner.sid);
+                check(kept_of("odd")["state"] == "needs_reconcile" && dbi::fs::exists(more_root / L"kept" / L"vm-odd.json") &&
+                      (!odd_now.contains("storage_id") || odd_now["storage_id"].is_null()),
+                      "a kept record that names a disk its cut-off workspace does not name is not thrown away");
+                const auto more_rows = more.dispatch({{"method", "reconcile"}, {"expect_storages", Json::array()}}, owner.sid)["records"];
+                check(kept_of("half")["state"] == "stopped" && kept_of("half")["storage_id"] == half_disk &&
+                      more.dispatch({{"method", "status"}, {"id", half}}, owner.sid)["state"] == "Stopped",
+                      "the reconcile then keeps that disk");
+                check(kept_of("late")["state"] == "stopped" && kept_of("late")["storage_id"] == late_disk,
+                      "and the disk whose ids came late is kept by the reconcile as well");
+                Json loose_row;
+                for (const auto& row : more_rows) if (row.value("id", "") == loose) loose_row = row;
+                check(loose_row["outcome"]["reason"] == "nothing_created" && more.dispatch({{"method", "status"}, {"id", loose}}, owner.sid)["state"] == "Failed" &&
+                      kept_of("loose")["state"] == "stopped" && kept_of("loose")["ended_by"] == "workspace_record_without_the_disk" &&
+                      dbi::fs::exists(more_root / L"kept" / L"vm-loose.json"),
+                      "a kept record that names a disk stays, as stopped, when its workspace is closed as one that made nothing");
+                check(kept_of("gone")["state"] == "lost" && more.dispatch({{"method", "status"}, {"id", gone}}, owner.sid)["kept"]["settled_as"] == "lost" &&
+                      code_of({{"method", "start"}, {"resume", "gone"}}) == "kept_lost",
+                      "a kept VM whose disk Windows no longer has is lost and does not start");
+                check(kept_of("fresh").is_null() && !dbi::fs::exists(more_root / L"kept" / L"vm-fresh.json"),
+                      "a new kept VM that never ran and has no disk does not come to be");
+                // Removing a lost one needs no delete; removing one that never got a disk only removes the record.
+                reconciled.clear();
+                const auto lost_removed = more.dispatch({{"method", "kept_remove"}, {"name", "gone"}}, owner.sid);
+                check(lost_removed["removed"] == true && lost_removed["outcome"]["storage"] == "absent" && kept_of("gone").is_null() &&
+                      reconciled.size() == 1 && reconciled[0]["record"]["storage_id"] == gone_disk &&
+                      reconciled[0]["options"]["absent_settles_unbound"] == true, "a lost kept VM is removed without a delete");
+                const auto bare_dry = more.dispatch({{"method", "kept_remove"}, {"name", "bare"}, {"dry_run", true}}, owner.sid);
+                const bool bare_still = dbi::fs::exists(more_root / L"kept" / L"vm-bare.json");
+                const auto bare_removed = more.dispatch({{"method", "kept_remove"}, {"name", "bare"}}, owner.sid);
+                check(bare_dry["removed"] == false && bare_dry["storage"] == "never_created" && bare_still &&
+                      bare_removed["removed"] == true && bare_removed["storage"] == "never_created" && kept_of("bare").is_null() &&
+                      reconciled.size() == 1, "a kept VM that never got a disk is removed as a record, with nothing asked of the platform");
+                // The kept VM the adopted disk became starts on it.
+                const auto on_half = more.dispatch({{"method", "start"}, {"resume", "half"}}, owner.sid).at("id").get<std::string>();
+                check(wait_for(more, owner.sid, on_half, "Running")["storage_id"] == half_disk, "and the kept VM starts on the adopted disk");
+                // An event that cannot reach the kept VM's record ends the start: here the record cannot be read when
+                // the storage is published. The VM is never asked for, and the kept VM is as it was once it can be read.
+                more.dispatch({{"method", "stop"}, {"id", on_half}}, owner.sid);
+                wait_for(more, owner.sid, on_half, "Stopped");
+                dbi::Handle locked;
+                before_storage = [&] {
+                    locked = dbi::Handle(CreateFileW((more_root / L"kept" / L"vm-half.json").c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING,
+                                                     FILE_ATTRIBUTE_NORMAL, nullptr));
+                };
+                const auto unread = more.dispatch({{"method", "start"}, {"resume", "half"}}, owner.sid).at("id").get<std::string>();
+                const auto failed = wait_for(more, owner.sid, unread, "Failed");
+                before_storage = {};
+                const bool was_locked = static_cast<bool>(locked);
+                locked = dbi::Handle();
+                check(was_locked && failed["result"]["error"]["code"] == "event_refused" && failed["cleanup_confirmed"] == true &&
+                      kept_of("half")["state"] == "stopped" && kept_of("half")["storage_id"] == half_disk,
+                      "a start whose kept record cannot be read ends before a VM is asked for, and the kept VM is as it was");
+                // The other way round: a kept record that cannot be read does not hold up a stop. The VM ends, the
+                // disk stays, and the kept VM's record follows once it can be read again.
+                const auto held = more.dispatch({{"method", "start"}, {"resume", "half"}}, owner.sid).at("id").get<std::string>();
+                wait_for(more, owner.sid, held, "Running");
+                locked = dbi::Handle(CreateFileW((more_root / L"kept" / L"vm-half.json").c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING,
+                                                 FILE_ATTRIBUTE_NORMAL, nullptr));
+                const bool held_locked = static_cast<bool>(locked);
+                more.dispatch({{"method", "stop"}, {"id", held}}, owner.sid);
+                const auto held_end = wait_for(more, owner.sid, held, "Stopped");
+                locked = dbi::Handle();
+                check(held_locked && held_end["cleanup_confirmed"] == true && kept_of("half")["state"] == "stopped" &&
+                      kept_of("half")["storage_id"] == half_disk && kept_of("half")["ended_by"] == "settled_late",
+                      "a kept record that cannot be read does not hold up a stop, and follows once it can be read");
+                // No more than the limit of kept VMs.
+                for (int n = 0; n < 64; ++n) write_kept("n" + std::to_string(n), {{"state", "stopped"}, {"workspace_id", new_id()}});
+                check(code_of({{"method", "start"}, {"keep_as", "extra"}}) == "kept_limit", "a work folder holds a limited number of kept VMs");
+                absent_disks.clear();
+            }
+            {
+                // A reconcile takes the ids over itself, also when it only looks, and says when the kept VM a
+                // record names is not there for it.
+                const auto first_root = parent / dbi::wide(new_id());
+                dbi::fs::create_directories(first_root / L"workspaces");
+                dbi::fs::create_directories(first_root / L"kept");
+                const auto write_workspace = [&](const std::string& id, Json fields) {
+                    Json record{{"kind", "dbi.workspace"}, {"schema_version", 1}, {"id", id}, {"owner_sid", owner.sid},
+                                {"created_at", "2026-12-10T00:00:00Z"}, {"updated_at", "2026-12-10T00:00:00Z"},
+                                {"container_id", nullptr}, {"host_shares", Json::array()}, {"label", ""}, {"network", "none"},
+                                {"viewer", false}, {"automation_ready", false}, {"cleanup_confirmed", false}, {"memory_mb", 4096},
+                                {"creation_attempted", true}, {"image_key", image_key}, {"layer_id", layer}, {"state", "NeedsReconcile"}};
+                    for (auto& [key, value] : fields.items()) record[key] = value;
+                    dbi::write_new_json(first_root / L"workspaces" / (dbi::wide(id) + L".json"), record);
+                };
+                const auto write_kept = [&](const std::string& name, Json fields) {
+                    Json kept{{"kind", "dbi.kept-vm"}, {"schema_version", 1}, {"name", name}, {"owner_sid", owner.sid},
+                              {"created_at", "2026-12-10T00:00:00Z"}, {"viewer", false}, {"starts", 0}};
+                    for (auto& [key, value] : fields.items()) kept[key] = value;
+                    dbi::write_new_json(first_root / L"kept" / (L"vm-" + dbi::wide(name) + L".json"), kept);
+                };
+                const std::string solo = new_id(), solo_disk = new_id(), solo_vm = new_id(), orphan = new_id(), other = new_id();
+                // Its kept record has the disk and the VM; the workspace's record has nothing, not even that it asked for one.
+                write_workspace(solo, {{"creation_attempted", false}, {"kept", {{"name", "solo"}, {"mode", "create"}}}});
+                write_kept("solo", {{"state", "creating"}, {"workspace_id", solo}, {"storage_id", solo_disk}, {"last_container_id", solo_vm}});
+                // A record of a kept VM whose kept record is gone, and one whose kept VM is another workspace's by now.
+                write_workspace(orphan, {{"storage_id", new_id()}, {"container_id", new_id()}, {"kept", {{"name", "nobody"}, {"mode", "create"}}}});
+                write_workspace(other, {{"storage_id", new_id()}, {"container_id", new_id()}, {"kept", {{"name", "shared"}, {"mode", "create"}}}});
+                write_kept("shared", {{"state", "stopped"}, {"workspace_id", new_id()}, {"storage_id", new_id()}});
+                const auto shared_before = dbi::read_json(first_root / L"kept" / L"vm-shared.json");
+                // A record that has no kept record yet: it comes while the reconcile is at an earlier record (the
+                // id sorts last, and records are taken in the order of their ids).
+                const std::string late = "ffffffff-ffff-4fff-8fff-ffffffffffff", late_disk = new_id(), late_vm = new_id();
+                write_workspace(late, {{"creation_attempted", false}, {"kept", {{"name", "late"}, {"mode", "create"}}}});
+                reconciled.clear();
+                Manager first(first_root, owner.sid, runner, {}, {}, reconciler);
+                const auto row_of = [](const Json& rows, const std::string& id) {
+                    for (const auto& row : rows) if (row.value("id", "") == id) return row;
+                    return Json();
+                };
+                const auto preview = first.dispatch({{"method", "reconcile"}, {"dry_run", true}}, owner.sid)["records"];
+                const auto solo_file = dbi::read_json(first_root / L"workspaces" / (dbi::wide(solo) + L".json"));
+                check(row_of(preview, solo)["storage_id"] == solo_disk && row_of(preview, solo)["outcome"]["storage"] == "kept" &&
+                      !row_of(preview, solo).contains("kept_record") && solo_file.value("storage_id", "") == solo_disk &&
+                      solo_file.value("container_id", "") == solo_vm && solo_file.value("runtime_creation", "") == "attempted",
+                      "a reconcile that only looks takes the disk over from the kept record first, and the record then counts as one that asked for it");
+                check(row_of(preview, orphan)["kept_record"] == "missing" && row_of(preview, other)["kept_record"] == "names_another_workspace",
+                      "the preview says when the kept VM a record names is not there for it");
+                // While the reconcile asks about its first record, the late record's kept record appears and a
+                // listing takes its ids over into the workspace's record.
+                bool appeared = false;
+                during_reconcile = [&] {
+                    if (appeared) return;
+                    appeared = true;
+                    write_kept("late", {{"state", "creating"}, {"workspace_id", late}, {"storage_id", late_disk}, {"last_container_id", late_vm}});
+                    (void)first.dispatch({{"method", "kept_list"}}, owner.sid);
+                };
+                const auto done = first.dispatch({{"method", "reconcile"}, {"expect_storages", Json::array()}}, owner.sid)["records"];
+                during_reconcile = {};
+                const auto solo_kept = dbi::read_json(first_root / L"kept" / L"vm-solo.json");
+                check(row_of(done, solo)["settled"] == true && solo_kept.value("state", "") == "stopped" && solo_kept.value("storage_id", "") == solo_disk &&
+                      row_of(done, orphan)["settled"] == true && row_of(done, orphan)["kept_record"] == "missing" &&
+                      row_of(done, other)["kept_record"] == "names_another_workspace" &&
+                      dbi::read_json(first_root / L"kept" / L"vm-shared.json") == shared_before,
+                      "and the reconcile keeps that disk, and leaves a kept VM that is another workspace's as it was");
+                const auto late_status = first.dispatch({{"method", "status"}, {"id", late}}, owner.sid);
+                const auto late_kept = dbi::read_json(first_root / L"kept" / L"vm-late.json");
+                check(appeared && row_of(preview, late)["outcome"]["reason"] == "nothing_created" &&
+                      row_of(done, late)["outcome"]["reason"] == "record_changed" && row_of(done, late)["settled"] == false &&
+                      late_status["state"] == "NeedsReconcile" && late_status["storage_id"] == late_disk && late_status["container_id"] == late_vm &&
+                      late_kept.value("state", "") == "needs_reconcile" && late_kept.value("storage_id", "") == late_disk,
+                      "a record that learned its ids while the reconcile ran is not closed as one that made nothing, and its kept VM stays");
+                const auto next = first.dispatch({{"method", "reconcile"}, {"expect_storages", Json::array()}}, owner.sid)["records"];
+                const auto late_end = dbi::read_json(first_root / L"kept" / L"vm-late.json");
+                check(row_of(next, late)["settled"] == true && row_of(next, late)["outcome"]["storage"] == "kept" &&
+                      first.dispatch({{"method", "status"}, {"id", late}}, owner.sid)["state"] == "Stopped" &&
+                      late_end.value("state", "") == "stopped" && late_end.value("storage_id", "") == late_disk,
+                      "the next reconcile sees it as it is and keeps its disk");
+            }
+            {
+                // The kept folder must be a directory: anything else is refused before a record is read or written.
+                const auto flat_root = parent / dbi::wide(new_id());
+                dbi::fs::create_directories(flat_root);
+                { std::ofstream flat(flat_root / L"kept", std::ios::binary); flat << "not a folder"; }
+                Manager flat(flat_root, owner.sid, runner, {}, {}, reconciler);
+                const auto code_of = [&](Json request) {
+                    try { (void)flat.dispatch(request, owner.sid); }
+                    catch (const dbi::Error& error) { return std::string(error.code()); }
+                    return std::string("accepted");
+                };
+                check(code_of({{"method", "kept_list"}}) == "unsafe_record" && code_of({{"method", "start"}, {"keep_as", "dev"}}) == "unsafe_record" &&
+                      code_of({{"method", "kept_remove"}, {"name", "dev"}}) == "unsafe_record" &&
+                      flat.dispatch({{"method", "list"}}, owner.sid)["workspaces"].empty(),
+                      "a kept folder that is not an ordinary directory is refused, and no workspace is made");
+            }
+            {
+                // The same for a link: a kept folder that leads elsewhere is not followed.
+                const auto link_root = parent / dbi::wide(new_id());
+                const auto elsewhere = parent / dbi::wide(new_id());
+                dbi::fs::create_directories(link_root);
+                dbi::fs::create_directories(elsewhere);
+                const auto link = link_root / L"kept";
+                if (std::system(("mklink /J \"" + link.string() + "\" \"" + elsewhere.string() + "\" > nul 2>&1").c_str()) == 0) {
+                    {
+                        Manager linked(link_root, owner.sid, runner, {}, {}, reconciler);
+                        const auto code_of = [&](Json request) {
+                            try { (void)linked.dispatch(request, owner.sid); }
+                            catch (const dbi::Error& error) { return std::string(error.code()); }
+                            return std::string("accepted");
+                        };
+                        check(code_of({{"method", "kept_list"}}) == "unsafe_record" && code_of({{"method", "start"}, {"keep_as", "dev"}}) == "unsafe_record" &&
+                              code_of({{"method", "kept_remove"}, {"name", "dev"}}) == "unsafe_record" && dbi::fs::is_empty(elsewhere),
+                              "a kept folder that is a link is refused, and nothing is written where it leads");
+                    }
+                    RemoveDirectoryW(link.c_str());  // the junction itself, before anything walks this folder
+                } else {
+                    std::cout << "skipped: a junction could not be made here, so the kept folder link rule was not exercised\n";
+                }
+            }
+            // The CLI parser, before any broker is asked.
+            const auto cli_code = [&](std::vector<std::wstring> args) {
+                args.insert(args.begin(), {L"workspace"});
+                args.push_back(L"--root");
+                args.push_back(kept_root.native());
+                std::vector<wchar_t*> pointers;
+                for (auto& a : args) pointers.push_back(a.data());
+                try { (void)cli(static_cast<int>(pointers.size()), pointers.data()); }
+                catch (const dbi::Error& error) { return std::string(error.code()); }
+                return std::string("ran");
+            };
+            check(cli_code({L"start", L"--keep-as", L"Dev"}) == "invalid_arguments" && cli_code({L"start", L"--resume", L"a b"}) == "invalid_arguments" &&
+                  cli_code({L"start", L"--keep-as", L"a", L"--resume", L"b"}) == "invalid_arguments" &&
+                  cli_code({L"start", L"--keep-as", L"dev"}) == "confirmation_required" &&
+                  cli_code({L"start", L"--resume", L"dev"}) == "confirmation_required",
+                  "the CLI checks kept VM names and still asks for --confirm-start");
+            check(cli_code({L"kept-remove"}) == "invalid_arguments" && cli_code({L"kept-remove", L"--name", L"Dev"}) == "invalid_arguments" &&
+                  cli_code({L"kept-remove", L"--name", L"dev"}) == "confirmation_required" &&
+                  cli_code({L"stop", L"--name", L"dev"}) == "invalid_arguments",
+                  "the CLI removes a kept VM only by name and with --confirm-delete-kept");
         }
         {
             const auto unsafe = parent / dbi::wide(new_id());

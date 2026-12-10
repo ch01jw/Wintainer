@@ -117,8 +117,12 @@ Wintainer command line (Docker style)
               [--program PROGRAM]         one program window instead of the desktop (a program of this PC: its folder is mounted read-only)
               [--wait-desktop]            end only when the logged-on desktop is ready (without it run may end while the
                                           desktop is still being prepared; the --json answer says which: desktop = ready, preparing, ...)
-  wintainer ps [-a] [-q]                    list VMs
+  wintainer ps [-a] [-q]                    list VMs (-a: stopped ones and kept VMs too)
   wintainer stop <VM>... / rm <VM>...       stop VMs
+  wintainer run --keep --name NAME ...      a kept VM: its disk stays when it is stopped, so what you installed is there
+                                          the next time. NAME is 1 to 32 of a-z, 0-9, '-' and '_'
+  wintainer start NAME                      start a kept VM again (stop NAME turns it off and keeps the disk)
+  wintainer rm NAME                         delete a stopped kept VM with its disk
   wintainer exec [-d] [--wait] [-w DIR] [--timeout SECONDS] [--encoding oem|utf8] <VM> <PROGRAM> [ARGS...]
                                           run a program in the VM. A console program is waited for: its output is shown and
                                           its exit code is this command's (docker exec). A window program (Notepad, a browser)
@@ -166,8 +170,12 @@ Wintainer 명령줄 (도커처럼)
               [--program 프로그램]       바탕화면 대신 그 프로그램 창 하나(이 PC의 프로그램이면 그 폴더를 읽기 전용으로 붙임)
               [--wait-desktop]            진짜 바탕화면이 준비된 뒤에 끝남(없으면 준비를 시작해 둔 채로 끝날 수 있음.
                                           --json 답의 desktop 이 ready, preparing 등으로 알려 줌)
-  wintainer ps [-a] [-q]                    VM 목록
+  wintainer ps [-a] [-q]                    VM 목록(-a: 꺼진 것과 보관 VM까지)
   wintainer stop <VM>... / rm <VM>...       끄기
+  wintainer run --keep --name 이름 ...      보관 VM: 꺼도 디스크가 남아, 설치해 둔 것이 다음에도 그대로 있음.
+                                          이름은 영문 소문자·숫자·'-'·'_' 1~32자
+  wintainer start 이름                      보관 VM 다시 켜기(stop 이름 은 끄기만 하고 디스크는 남김)
+  wintainer rm 이름                         꺼진 보관 VM을 디스크까지 지우기
   wintainer exec [-d] [--wait] [-w 폴더] [--timeout 초] [--encoding oem|utf8] <VM> <프로그램> [인자...]
                                           VM 안에서 실행. 콘솔 프로그램은 끝날 때까지 기다려 출력을 보여 주고 그 종료 코드로
                                           끝남(docker exec). 창 프로그램(메모장, 브라우저)은 시작만 함(--wait: 끝까지 기다림).
@@ -239,7 +247,7 @@ function Join-CommandLine([string[]]$parts) {
 }
 # Reads argv into what the core needs: { Command; Named; Targets; Trial; Error }.
 function ConvertFrom-CliArgs([string[]]$argv) {
-    $r = [pscustomobject]@{ Command = $null; Named = @{}; Targets = @(); Trial = $false; Forward = $false; Help = $false }
+    $r = [pscustomobject]@{ Command = $null; Named = @{}; Targets = @(); Trial = $false; Forward = $false; Help = $false; Remove = $false }
     if (-not $argv.Count -or $argv[0] -in 'help', '-h', '--help', '/?') { $r.Help = $true; return $r }
     $verb = $argv[0].ToLowerInvariant()
     $rest = @($argv | Select-Object -Skip 1)
@@ -280,6 +288,8 @@ function ConvertFrom-CliArgs([string[]]$argv) {
             { $_ -in '--kd', '--kernel-debug' } { $r.Named.KernelDebug = $true; break }
             { $_ -in '--no-kd-window' } { $r.Named.NoKdWindow = $true; break }
             { $_ -in '--allow-extra-image' } { $r.Named.AllowExtraImage = $true; break }
+            # run --keep --name NAME (D-20261209-03): the VM's disk stays when it is stopped.
+            { $_ -in '--keep' } { $r.Named.Keep = $true; break }
             { $_ -in '--take' } { $r.Named.TakeOver = $true; break }
             { $_ -in '--app' } {
                 $app = (. $next).Trim().ToLowerInvariant()
@@ -319,9 +329,17 @@ function ConvertFrom-CliArgs([string[]]$argv) {
     if ($rw.Count) { $r.Named.ShareWritable = $rw }
     if ($r.Named.AllowExtraImage -and $verb -notin 'run', 'create', 'start') { throw (L '--allow-extra-image 는 run 에만 씁니다.' '--allow-extra-image is for run only.') }
     if ($r.Named.WaitDesktop -and $verb -notin 'run', 'create', 'start') { throw (L '--wait-desktop 은 run 에만 씁니다.' '--wait-desktop is for run only.') }
+    if ($r.Named.Keep -and $verb -notin 'run', 'create') { throw (L '--keep 은 run 에만 씁니다(wintainer run --keep --name 이름).' '--keep is for run only (wintainer run --keep --name NAME).') }
+    if ($r.Named.Keep -and -not $r.Named.Name) { throw (L '--keep 에는 --name 이 필요합니다(wintainer run --keep --name 이름).' '--keep needs --name (wintainer run --keep --name NAME).') }
     if ($r.Named.TakeOver -and $verb -ne 'desktop') { throw (L '--take 는 desktop 에만 씁니다(wintainer desktop <VM> --take)' '--take is for desktop only (wintainer desktop <VM> --take)') }
     switch ($verb) {
         { $_ -in 'run', 'create', 'start' } {
+            # start NAME (D-20261209-03): the kept VM of that name, again. Without a name, start is run as before.
+            if ($verb -eq 'start' -and $positional.Count -eq 1) {
+                if ($r.Named.Name) { throw (L 'start <이름> 에는 --name 을 함께 쓰지 않습니다.' 'start <NAME> takes no --name.') }
+                $r.Named.Resume = [string]$positional[0]
+                $positional = @()
+            }
             if ($positional.Count) { throw (L "run 은 이미지 이름을 받지 않습니다(이 PC의 Windows가 이미지입니다): $($positional -join ' ')" "run takes no image name (this PC's Windows is the image): $($positional -join ' ')") }
             if ($r.Named.Network -and $r.Named.Network -notin 'none', 'proxy') { throw (L "--network 는 none 또는 proxy 입니다: $($r.Named.Network)" "--network is none or proxy: $($r.Named.Network)") }
             $r.Command = 'start'
@@ -331,7 +349,9 @@ function ConvertFrom-CliArgs([string[]]$argv) {
             $r.Command = 'ps'
         }
         # Without a VM: the last one started here (what the old commands did).
-        { $_ -in 'stop', 'rm', 'kill' } { $r.Command = 'stop'; $r.Targets = $positional }
+        # rm NAME deletes the kept VM of that name with its disk (the main part decides, word by word: a word that
+        # names no kept VM is a VM to stop, as rm always was).
+        { $_ -in 'stop', 'rm', 'kill' } { $r.Command = 'stop'; $r.Targets = $positional; if ($verb -eq 'rm') { $r.Remove = $true } }
         { $_ -in 'exec' } {
             if ($positional.Count -lt 2) { throw (L 'wintainer exec [-d] [--wait] [-w 폴더] [--timeout 초] <VM> <프로그램> [인자...]' 'wintainer exec [-d] [--wait] [-w DIR] [--timeout SECONDS] <VM> <PROGRAM> [ARGS...]') }
             if ($rawLine -and $positional.Count -ne 2) { throw (L '--cmdline 뒤에는 VM 과 명령줄 하나(따옴표로 묶은 한 덩어리)가 옵니다.' '--cmdline takes the VM and one word: the whole command line, quoted.') }
@@ -482,7 +502,7 @@ function Save-InstallConsent {
     } catch { }
 }
 # stop: the stop of the last VM may run the layer policy's delete, which needs the trial consent on a trial build.
-$trialCommands = 'start', 'hub', 'qualify', 'cleanup', 'yield', 'prepare', 'stop'
+$trialCommands = 'start', 'hub', 'qualify', 'cleanup', 'yield', 'prepare', 'stop', 'rm'
 # Whether the old (PowerShell-style) form gets -Trial added by itself: the command takes it, the form did not say it,
 # and it does not set the layer policy. Turning that policy on for trial builds takes an explicit -Trial (host-safety
 # review F1, 2026-11-15 F5b): the install's run consent does not cover deleting layers by itself. (Since 2026-12-03
@@ -515,6 +535,18 @@ function ConvertTo-AsciiJson($value) {
 # Runs the core in this process. Its output flows on unchanged (ps -q ids, inspect JSON); its exit code (exit N) or
 # success is left in $script:coreExit, never in the output. The core (and what it starts) gets this language and
 # theme through WINTAINER_LANG / WINTAINER_THEME for the call only.
+# Whether a word names a kept VM of the work folder (D-20261209-03): its record file is there. Read only.
+function Test-KeptVmName([string]$word, [string]$root = '') {
+    $n = ([string]$word).Trim().ToLowerInvariant()
+    if ($n -cnotmatch '^[a-z0-9][a-z0-9_-]{0,31}$') { return $false }
+    if (-not $root) {
+        # The work folder as Get-CliConfigPath finds it: <root>.launcher\cli.json.
+        $launcherFolder = try { Split-Path (Get-CliConfigPath) -Parent } catch { '' }
+        if (-not $launcherFolder -or -not $launcherFolder.EndsWith('.launcher')) { return $false }
+        $root = $launcherFolder.Substring(0, $launcherFolder.Length - '.launcher'.Length)
+    }
+    return (Test-Path -LiteralPath (Join-Path $root "kept\vm-$n.json") -PathType Leaf)
+}
 function Invoke-Core([hashtable]$named) {
     $before = Set-ChildSettings
     try {
@@ -593,6 +625,9 @@ if ($MyInvocation.InvocationName -ne '.') {
         foreach ($t in $cli.Targets) {
             $one = $named.Clone()
             $one.Id = $t
+            # rm: a word that names a kept VM deletes that kept VM (it must be stopped; the core says so otherwise).
+            # Any other word is a VM to stop, as rm always was.
+            if ($cli.Remove -and (Test-KeptVmName $t)) { $one.Command = 'rm' }
             try { Invoke-Core $one }
             catch {
                 if ($named.Json) { ConvertTo-AsciiJson ([ordered]@{ ok = $false; vm = $t; error = [string]$_.Exception.Message }) }

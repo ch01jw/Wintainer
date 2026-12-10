@@ -403,7 +403,8 @@ int serve_broker(const fs::path& root, Runner runner, std::stop_token stop, Cont
             reply_started = true;
             // Image retirement waits on the service inside dispatch (its client waits 240 s), so it
             // gets its own reply window; every other method keeps the request's deadline.
-            const auto reply_deadline = request.at("method") == "image_retire" || request.at("method") == "reconcile"
+            const auto reply_deadline = request.at("method") == "image_retire" || request.at("method") == "reconcile" ||
+                                        request.at("method") == "kept_remove"
                                         ? GetTickCount64() + kIoTimeout : deadline;
             reply(pipe.get(), {{"ok", ok}, {"result", result}}, reply_deadline);
         } catch (const Error& error) {
@@ -423,13 +424,15 @@ int serve_broker(const fs::path& root, Runner runner, std::stop_token stop, Cont
 int cli(int argc, wchar_t** argv) {
     if (argc < 2) throw Error("invalid_arguments", "workspace needs start, list, status, stop, control, shares, share, unshare, view, viewer, window, serve, or shutdown");
     const std::wstring method = argv[1];
-    const std::set<std::wstring> methods{L"start", L"list", L"status", L"stop", L"serve", L"shutdown", L"control", L"view", L"viewer", L"desktop-logon", L"window", L"shares", L"share", L"unshare", L"image-cleanup-plan", L"image-retire", L"reconcile", L"broker-context"};
+    const std::set<std::wstring> methods{L"start", L"list", L"status", L"stop", L"serve", L"shutdown", L"control", L"view", L"viewer", L"desktop-logon", L"window", L"shares", L"share", L"unshare", L"image-cleanup-plan", L"image-retire", L"reconcile", L"broker-context", L"kept", L"kept-remove"};
     if (!methods.contains(method)) throw Error("invalid_arguments", "Unknown workspace command");
     fs::path root;
     Json request{{"method", utf8(method)}};
     if (method == L"image-cleanup-plan") request["method"] = "image_cleanup_plan";
     if (method == L"image-retire") request["method"] = "image_retire";
     if (method == L"broker-context") request["method"] = "broker_context";
+    if (method == L"kept") request["method"] = "kept_list";
+    if (method == L"kept-remove") request["method"] = "kept_remove";
     bool confirm = false;
     bool native_context = false;
     fs::path launch_report;
@@ -462,6 +465,9 @@ int cli(int argc, wchar_t** argv) {
         if (option == L"--reconcile" && method == L"image-retire") { request["reconcile"] = true; continue; }
         if (option == L"--trial-unverified-build" && method == L"image-retire") { request["trial_unverified_build"] = true; continue; }
         if (option == L"--dry-run" && method == L"reconcile") { request["dry_run"] = true; continue; }
+        if (option == L"--dry-run" && method == L"kept-remove") { request["dry_run"] = true; continue; }
+        if (option == L"--confirm-delete-kept" && method == L"kept-remove") { confirm = true; continue; }
+        if (option == L"--trial-unverified-build" && method == L"kept-remove") { request["trial_unverified_build"] = true; continue; }
         if (option == L"--confirm-delete-storage" && method == L"reconcile") { confirm = true; continue; }
         if (option == L"--trial-unverified-build" && method == L"reconcile") { request["trial_unverified_build"] = true; continue; }
         if (++i >= argc || std::wstring_view(argv[i]).starts_with(L"--"))
@@ -470,6 +476,13 @@ int cli(int argc, wchar_t** argv) {
         if (option == L"--root") root = value;
         else if (option == L"--launch-report" && method == L"serve") launch_report = value;
         else if (option == L"--label" && method == L"start") request["label"] = utf8(value);
+        // A kept VM (workspace.hpp): --keep-as makes a new one of that name, --resume starts an existing one.
+        else if ((option == L"--keep-as" || option == L"--resume") && method == L"start") {
+            if (!valid_kept_name(utf8(value)))
+                throw Error("invalid_arguments", utf8(option) + " takes a name of 1 to 32 of a-z, 0-9, '-' and '_', starting with a letter or a digit");
+            request[option == L"--keep-as" ? "keep_as" : "resume"] = utf8(value);
+        }
+        else if (option == L"--name" && method == L"kept-remove") request["name"] = utf8(value);
         else if (option == L"--network" && method == L"start") {
             if (value != L"none" && value != L"proxy") throw Error("invalid_arguments", "--network takes none or proxy");
             request["network"] = utf8(value);
@@ -566,6 +579,14 @@ int cli(int argc, wchar_t** argv) {
         throw Error("confirmation_required", "Folder mutations require --confirm-share or --confirm-unshare");
     if (method == L"reconcile" && !request.value("dry_run", false) && (!confirm || !request.contains("expect_storages")))
         throw Error("confirmation_required", "Settling records deletes their storage; use --dry-run first, then --confirm-delete-storage --expect-storages LIST|none");
+    if (method == L"start" && request.contains("keep_as") && request.contains("resume"))
+        throw Error("invalid_arguments", "--keep-as and --resume exclude each other");
+    if (method == L"kept-remove") {
+        if (!request.contains("name") || !valid_kept_name(request["name"].get_ref<const std::string&>()))
+            throw Error("invalid_arguments", "kept-remove needs --name NAME");
+        if (!request.value("dry_run", false) && !confirm)
+            throw Error("confirmation_required", "Removing a kept VM deletes its disk; use --dry-run first, then --confirm-delete-kept");
+    }
     if ((method == L"start" || method == L"stop" || method == L"shutdown") && !confirm)
         throw Error("confirmation_required", "Workspace mutations require their --confirm-start/--confirm-stop flag");
     if (method == L"serve") {
@@ -636,7 +657,18 @@ int cli(int argc, wchar_t** argv) {
         std::cout << outcome.dump(2, ' ', true) << "\n";
         return viewer_exit_code(outcome);
     }
-    if (method == L"start" || method == L"image-retire" || method == L"reconcile") {
+    if (method == L"kept") {
+        // A listing needs no broker: without one the records are read as they are (no VM of this root runs then).
+        try { (void)call_broker(root, {{"method", "ping"}}, 200); }
+        catch (const Error& error) {
+            if (error.code() == "broker_unavailable") {
+                std::cout << Json{{"ok", true}, {"result", {{"kept", read_kept_records(root)}, {"broker", false}}}}.dump(2) << "\n";
+                return 0;
+            }
+            if (error.code() != "broker_busy") throw;
+        }
+    }
+    if (method == L"start" || method == L"image-retire" || method == L"reconcile" || method == L"kept-remove") {
         try { (void)call_broker(root, {{"method", "ping"}}, 200); }
         catch (const Error& error) {
             // busy = a broker is alive serving another client; the request below waits for it.
@@ -649,16 +681,23 @@ int cli(int argc, wchar_t** argv) {
         }
     }
     // The decisions these make are the broker's: it must be this build (own_binary_sha256).
-    if (method == L"start" || method == L"image-retire" || method == L"reconcile" || method == L"image-cleanup-plan")
+    if (method == L"start" || method == L"image-retire" || method == L"reconcile" || method == L"image-cleanup-plan" ||
+        method == L"kept-remove")
         request["client_binary"] = own_binary_sha256();
-    // Retirement waits for the service to remove the layer (up to 180 s) inside the broker.
-    const auto response = call_broker(root, request, method == L"image-retire" || method == L"reconcile" ? 240000 : 10000);
+    // Retirement waits for the service to remove the layer (up to 180 s) inside the broker; removing a kept VM
+    // waits for its disk to be gone (up to about 45 s).
+    const auto response = call_broker(root, request, method == L"image-retire" || method == L"reconcile" ? 240000
+                                                     : method == L"kept-remove" ? 120000 : 10000);
     std::cout << response.dump(2) << "\n";
     if (method == L"image-retire" && response.value("ok", false)) {
         const auto& result = response.contains("result") ? response["result"] : Json::object();
         if (result.value("dry_run", false)) return 0;
         const auto outcome = result.value("outcome", "");
         return outcome == "deleted" || outcome == "already_absent" ? 0 : 4;
+    }
+    if (method == L"kept-remove" && response.value("ok", false)) {
+        const auto& result = response.contains("result") ? response["result"] : Json::object();
+        return result.value("dry_run", false) || result.value("removed", false) ? 0 : 4;
     }
     return response.value("ok", false) ? 0 : 3;
 }

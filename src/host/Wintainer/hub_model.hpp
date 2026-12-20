@@ -89,6 +89,15 @@ inline unsigned retry_ms(unsigned failures) {
     return failures == 0 ? 0u : (std::min)(10000u, 1000u << (std::min)(failures - 1, 4u));
 }
 
+// Elapsed time for a start requested in this window. The duration of setup is not known in advance.
+inline std::wstring start_caption(uint64_t seconds, ui::Language language) {
+    auto text = std::wstring(ui::pick(language, L"새 VM 준비 중", L"Preparing a new VM"));
+    text += L" · " + std::to_wstring(seconds / 60) + (seconds % 60 < 10 ? L":0" : L":") + std::to_wstring(seconds % 60);
+    if (seconds >= 60) text += ui::pick(language, L" · Windows 호환성 검증 시 15분 이상 걸릴 수 있습니다",
+                                      L" · Windows compatibility checks can take 15 minutes or more");
+    return text;
+}
+
 // What a tile says under its picture.
 struct Size { uint32_t width, height; };
 enum class Picture { none, screen, windows };

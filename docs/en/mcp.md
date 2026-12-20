@@ -153,6 +153,10 @@ Sometimes the command line has ended, but a program that it left running (a help
 
 ## The answer of vm_run and the desktop
 
+When the client requests progress, `vm_run` and `vm_start` first acknowledge that they are checking the request. On first use or after a Windows update, compatibility checks can take 15 minutes or more. A temporary VM closes automatically before the requested VM starts.
+
+During the desktop check, progress messages report elapsed time about every 30 seconds. For example, `00:30 / 12:00` means 30 seconds have elapsed in a 12-minute observation period. The final start result arrives separately. Progress messages require a client-supplied `_meta.progressToken`. Other calls on the same connection wait for the current request to finish.
+
 The VM makes the real desktop by logging on by itself after it has started, which takes up to about one minute. `desktop` in the answer tells its state.
 
 The server gives every VM a screen of 1280x800 unless `resolution` names another size (the VM's own screen is 640x480, too small to work in). The size is set after the logon, so with a size `vm_run` and `vm_start` answer when the desktop is ready and the screen has its size. Only without a size would `vm_run` answer as soon as the VM runs; the command line does that (`run` without `--resolution`).

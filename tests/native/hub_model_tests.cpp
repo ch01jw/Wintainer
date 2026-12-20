@@ -141,6 +141,11 @@ int main() {
 
         // English texts (host/ui_settings.hpp): the same rules, other words.
         using dbi::ui::Language;
+        expect(start_caption(0, Language::ko) == L"새 VM 준비 중 · 0:00", "a start begins at zero");
+        expect(start_caption(59, Language::en) == L"Preparing a new VM · 0:59", "no long check notice in the first minute");
+        expect(start_caption(60, Language::ko).find(L"1:00 · Windows 호환성") != std::wstring::npos, "one minute notice");
+        expect(start_caption(905, Language::en).find(L"15:05 · Windows compatibility") != std::wstring::npos,
+               "elapsed time continues past the estimate");
         expect(state_text("Preparing", false, false, false, Picture::none, Language::en) == L"Preparing the image", "english preparing");
         expect(state_text("Running", false, false, true, Picture::screen, Language::en) == L"Desktop", "english desktop");
         expect(state_text("Running", false, false, true, Picture::screen, Language::en, {1920, 1080}) == L"Desktop · 1920×1080",

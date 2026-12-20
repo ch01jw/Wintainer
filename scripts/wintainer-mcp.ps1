@@ -521,7 +521,7 @@ $mountsProperty = [ordered]@{ type = 'array'; description = 'Folders or files of
 $tools = @(
     (New-Tool 'vm_list' 'List the Wintainer VMs on this PC (isolated Windows desktops). Returns id, name, state and whether the VM holds the logged-on desktop. The kept VMs (made with keep: true) are listed under kept with their state, whether they run or not.' ([ordered]@{
         all = [ordered]@{ type = 'boolean'; description = 'Also list VMs that have stopped.' } }) @() $true),
-    (New-Tool 'vm_run' ("Start a new Windows VM (about a minute; the first one on a PC or after a Windows update prepares an image and takes several minutes). The VM is an isolated copy of this PC's Windows without its apps or files, with no network unless network_allow is given. No window is opened on the host. One VM at a time can hold a real logged-on desktop. " +
+    (New-Tool 'vm_run' ("Start a new Windows VM (about a minute after setup). The first run or a Windows update may require a compatibility check lasting 15 minutes or more. A temporary check VM may appear first. The VM is an isolated copy of this PC's Windows without its apps or files, with no network unless network_allow is given. No window is opened on the host. One VM at a time can hold a real logged-on desktop. " +
         "The screen is $defaultResolution unless resolution names another size. The answer comes when the VM runs with its logged-on desktop and its screen size, and vm_exec works then; its 'desktop' says how the logged-on desktop went: ready, preparing (the logon goes on for up to a minute more; until then vm_screenshot shows the windows drawn together), skipped (another VM holds the desktop), unavailable, failed, or none. " +
         "This server starts no more than $MaxVms VM(s) at a time.") ([ordered]@{
         name = [ordered]@{ type = 'string'; description = 'A name for the VM (up to 64 characters).' }
@@ -579,6 +579,10 @@ if ($AllowKeptRemove) {
 
 # One tool call: the words for the command line, the run, the result.
 function Invoke-Tool([string]$name, $a, [scriptblock]$onProgress) {
+    # This is a user-facing acknowledgement only. The launcher's result still determines success.
+    if ($onProgress -and $name -in 'vm_run', 'vm_start') {
+        & $onProgress 'Checking the VM start request. If a Windows compatibility check is needed, a temporary VM may appear for 15 minutes or more.'
+    }
     switch ($name) {
         'vm_list' {
             $words = @('ps', '--json')
@@ -763,7 +767,7 @@ $null = & {
                     $script:progressCount = 0
                     $onProgress = $null
                     if ($null -ne $token) {
-                        # Run from Invoke-Launcher, below this loop in the call chain: $token is found from there.
+                        # Invoke-Tool and Invoke-Launcher run below this loop and can see $token.
                         $onProgress = {
                             param($text)
                             $script:progressCount++

@@ -2282,7 +2282,9 @@ function Test-DesktopHold([string]$wid, $first, [int]$Seconds = 210) {
         pid = $(if ($first) { $first.pid } else { $null }); uptime_ms = @(); monitor_task = $null }
     if (-not ($first -and $first.pid)) { $result.reason = 'agent_unreachable'; return $result }
     $last = $first
-    $until = (Get-Date).AddSeconds($Seconds)
+    $holdStart = Get-Date
+    $until = $holdStart.AddSeconds($Seconds)
+    $duration = [TimeSpan]::FromSeconds($Seconds).ToString('mm\:ss')
     while ((Get-Date) -lt $until) {
         Start-Sleep -Seconds 30
         $now = try { (Control $wid @{ cmd = 'info' } 'qualify-hold').reply } catch { $null }
@@ -2297,6 +2299,10 @@ function Test-DesktopHold([string]$wid, $first, [int]$Seconds = 210) {
         # Only an explicit "not there" counts; an unreadable answer is not a pass.
         if (-not ($task -and $task.file -is [bool] -and $task.registry -is [bool])) { $result.reason = 'oobe_monitor_task_unknown'; return $result }
         $last = $now
+        # Report only the observation interval, never an ETA for the requested desktop.
+        $elapsed = (Get-Date) - $holdStart
+        $clock = if ($elapsed.TotalSeconds -ge $Seconds) { $duration } else { $elapsed.ToString('mm\:ss') }
+        Say (L "검증용 VM의 바탕화면 확인 중 · $clock / $duration" "Checking the temporary VM's desktop · $clock / $duration")
     }
     $result.ok = $true
     return $result
@@ -3740,7 +3746,7 @@ function Invoke-QualifyCore([switch]$FromStart) {
     $todo = @()
     if ($needProfile) { $todo += (L "이 PC 관측 프로파일 작성($localProfiles)" "write this PC's observation profile ($localProfiles)") }
     if ($needContract) { $todo += (L "이 PC·빌드용 로컬 시험 계약 작성($localContracts, 묶음 버전과 무관)" "write a local trial contract for this PC and build ($localContracts, any package version)") }
-    $todo += (L '자체 시험(켜기·AI 연결·앱 캡처' 'self-test (start, AI connection, app capture') + $(if (-not $skipDesktop) { (L '·진짜 바탕화면(3.5분 유지)' ', logged-on desktop (held 3.5 min)') } else { '' }) + (L '·끄기)' ', stop)')
+    $todo += (L '자체 시험(켜기·AI 연결·앱 캡처' 'self-test (start, AI connection, app capture') + $(if (-not $skipDesktop) { (L '·바탕화면 확인(3분 30초 또는 12분)' ', desktop check (3 min 30 s or 12 min)') } else { '' }) + (L '·끄기)' ', stop)')
     Say ((L '할 일: ' 'To do: ') + ($todo -join ' -> '))
     if (-not $Trial) { Say (L '검증되지 않은 빌드의 시험(trial) 실행이라 -Trial 이 있어야 진행합니다: qualify -Trial' 'This is a trial run on an unchecked build, so it goes on only with -Trial: qualify -Trial'); return }
     if ($FromStart -and $needProfile) {
@@ -4757,11 +4763,12 @@ switch ($Command) {
             # Refused before the check when it could only end at the image limit (no failed self-test is recorded).
             $limitHold = Get-ImageLimitHold
             if ($limitHold) { throw $limitHold }
-            Say (L "이 PC·Windows 빌드(또는 이 묶음)는 아직 검증 전입니다($need). 먼저 자동으로 검증합니다(qualify: 새 빌드면 이미지 준비까지 10분 넘게 걸릴 수 있습니다)." "This PC and Windows build (or this package) are not checked yet ($need). Checking them first (qualify: on a new build, with the image preparation, this can take more than 10 minutes).")
+            Say (L "Windows 호환성을 확인합니다($need). 검증용 VM은 자동으로 종료되고 이후 요청한 VM이 시작됩니다. 검증에 15분 이상 걸릴 수 있습니다." "Checking Windows compatibility ($need). The temporary VM closes automatically before the requested VM starts. This check can take 15 minutes or more.")
             # Under the lock start already holds.
             Invoke-QualifyCore -FromStart
         }
         Assert-Qualified
+        if ($need) { Say (L '호환성 검증을 마쳤습니다. 요청한 VM을 시작합니다.' 'Compatibility check complete. Starting the requested VM.') }
         $script:startLock = $lock
         $lock = $null
         $wid = (Start-Workspace).Id

@@ -506,6 +506,7 @@ hub::ListState list = hub::ListState::failed;
 bool list_seen = false;        // a list answer arrived at least once
 DWORD other_start = 0;         // refreshed every second: the pid of a recorded start this overview is not running
 unsigned start_sequence = 0;
+ULONGLONG start_tick = 0;  // elapsed time in the overview footer, owned by the UI thread
 HWND buttons[kButtons]{};
 bool button_hot[kButtons]{};
 HWND tooltip{};
@@ -546,7 +547,7 @@ std::wstring status_line() {
     else if (order.empty()) line.clear();  // the empty body says it already
     else line = T(L"VM을 더블클릭하면 그 VM 창이 내 화면에 뜹니다.", L"Double-click a VM to open its window on this screen.");
     std::wstring prefix;
-    if (shared.starting > 0) prefix = T(L"새 VM 준비 중", L"Preparing a new VM");
+    if (shared.starting > 0) prefix = hub::start_caption((now - start_tick) / 1000, language);
     else if (other_start)
         prefix = (language == Language::ko ? L"앞서 시작한 새 VM이 아직 준비 중입니다(PowerShell pid " : L"A new VM started earlier is still being prepared (PowerShell pid ") +
                  std::to_wstring(other_start) + L")";
@@ -1264,6 +1265,7 @@ void new_vm(const Mounts& mounts = {}, const std::wstring& name = {}, const std:
         if (!name.empty()) command += L" --label " + quote(name);
         if (trial) command += L" --trial-unverified-build";
     }
+    start_tick = GetTickCount64();
     ++shared.starting;
     const Language lang = language;
     const std::wstring record_path = start_record_path();  // the worker's own copy: it may outlive the window
@@ -1313,8 +1315,8 @@ void new_vm(const Mounts& mounts = {}, const std::wstring& name = {}, const std:
     }
     say(!program.empty() ? T(L"새 VM을 요청했습니다. 켜지면 고른 프로그램 창이 뜹니다(처음이면 수 분).",
                              L"New VM requested. Its program window opens once it runs (a few minutes the first time).")
-        : mounts.empty() ? T(L"새 VM을 요청했습니다. 준비되면 카드가 나타납니다(처음이면 수 분).",
-                             L"New VM requested. Its card appears once it is ready (a few minutes the first time).")
+        : mounts.empty() ? T(L"호환성 검증이 필요하면 검증용 VM이 먼저 나타났다가 자동으로 닫힙니다.",
+                             L"If Windows needs a compatibility check, a temporary VM appears first and closes automatically.")
                          : T(L"새 VM을 요청했습니다. 고른 폴더·파일은 VM이 켜진 뒤 VM 바탕화면에 붙습니다(처음이면 수 분).",
                              L"New VM requested. The chosen folders and files appear on its desktop once it runs (a few minutes the first time)."));
 }

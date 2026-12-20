@@ -310,6 +310,8 @@ On a PC where nobody has decided about the automatic cleanup yet, Wintainer asks
 
 The reasons and the conditions are in [Platform support](../platform-support.md#누적-업데이트와-레이어) (Korean).
 
+The overview footer shows elapsed time for a new VM requested from that window. If a Windows compatibility check is needed, a temporary VM appears first and closes automatically. The desktop check timer on the command line covers only that observation period.
+
 Keys of the overview window:
 
 | Key | What it does |

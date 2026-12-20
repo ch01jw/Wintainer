@@ -294,7 +294,10 @@ try {
     Check ($r.Answer.result.isError -eq $true -and -not (Calls).Count) 'vm_run with a mount outside the allowed folder starts nothing'
     # 2026-12-08: the answer names the desktop's state; wait_desktop asks the command line to wait for it.
     Reset
-    $r = Tool 'vm_run' ([ordered]@{ name = 'w' })
+    $r = Tool 'vm_run' ([ordered]@{ name = 'w' }) ([ordered]@{ progressToken = 'new-desktop' })
+    Check ($r.Notes.Count -ge 1 -and $r.Notes[0].method -eq 'notifications/progress' -and
+           $r.Notes[0].params.progressToken -eq 'new-desktop' -and $r.Notes[0].params.progress -eq 1 -and
+           $r.Notes[0].params.message -match 'Checking the VM start request') 'vm_run acknowledges the request separately from its result'
     $content = @($r.Answer.result.content)
     Check ($r.Answer.result.isError -eq $false -and ([string]$content[0].text | ConvertFrom-Json).desktop -eq 'preparing' -and $content.Count -eq 2 -and [string]$content[1].text -match 'wait_desktop' -and
            ((Calls)[1] -join '|') -eq 'run|--json|-d|--name|w|--resolution|1280x800') "vm_run says so when its desktop is still being prepared: $([string]$content[0].text)"
@@ -323,12 +326,15 @@ try {
     $r3 = Tool 'vm_run' ([ordered]@{ name = '--trial'; keep = $true })
     Check ($r.Answer.result.isError -eq $true -and $r2.Answer.result.isError -eq $true -and $r3.Answer.result.isError -eq $true -and [string]$r2.Answer.result.content[0].text -match 'a-z' -and -not (Calls).Count) 'keep without a name, or with one that is no kept VM name, starts nothing'
     Reset
-    $r = Tool 'vm_start' ([ordered]@{ name = 'dev'; resolution = '1280x720'; mounts = @([ordered]@{ path = $allowed }) })
+    $r = Tool 'vm_start' ([ordered]@{ name = 'dev'; resolution = '1280x720'; mounts = @([ordered]@{ path = $allowed }) }) ([ordered]@{ progressToken = 'kept-desktop' })
+    Check ($r.Notes.Count -ge 1 -and $r.Notes[0].params.progressToken -eq 'kept-desktop' -and
+           $r.Notes[0].params.progress -eq 1) 'vm_start acknowledges the request with its own token'
     $content = @($r.Answer.result.content)
     Check ($r.Answer.result.isError -eq $false -and ((Calls)[0] -join '|') -eq 'ps|--json' -and ((Calls)[1] -join '|') -eq "start|dev|--json|-d|--resolution|1280x720|-v|$allowed" -and
            ([string]$content[0].text | ConvertFrom-Json).kept -eq 'dev' -and $content.Count -eq 2 -and [string]$content[1].text -match 'wait_desktop') "vm_start counts the running VMs, then starts the kept VM with this start's options: $((Calls)[1] -join '|')"
     Reset
-    $null = Tool 'vm_start' ([ordered]@{ name = 'dev' })
+    $withoutToken = Tool 'vm_start' ([ordered]@{ name = 'dev' })
+    Check (-not $withoutToken.Notes.Count) 'vm_start has no progress messages unless requested'
     Check (((Calls)[1] -join '|') -eq 'start|dev|--json|-d|--resolution|1280x800') "vm_start without a size gets the default one too: $((Calls)[1] -join '|')"
     Reset
     $r = Tool 'vm_start' ([ordered]@{ name = '-Exe' })

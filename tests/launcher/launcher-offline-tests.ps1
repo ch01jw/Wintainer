@@ -18,7 +18,8 @@ try {
 $script:clock = [datetime]'2026-11-02T23:00:00'
 function Get-Date { return $script:clock }
 function Start-Sleep([int]$Seconds) { $script:clock = $script:clock.AddSeconds($Seconds) }
-function Say([string]$m) { }
+$script:messages = @()
+function Say([string]$m) { $script:messages += $m }
 $script:replies = @()
 $script:calls = 0
 function Control($wid, $action, $tag) {
@@ -37,10 +38,15 @@ function Run($first, $replies) { $script:replies = $replies; $script:calls = 0; 
 
 # --- Test-DesktopHold (210 s, a sample every 30 s) ---
 $first = Reply 100 1000
+$script:WintainerLang = 'ko'
 $r = Run $first (Steady 8)
 Check ($r.ok -and $r.samples -eq 7 -and $r.seconds -eq 210 -and $null -eq $r.reason) "steady guest passes after 7 samples ($($r.samples))"
+Check ($script:messages.Count -eq 7 -and $script:messages[0] -match '검증용 VM.*00:30 / 03:30' -and
+       $script:messages[-1] -match '03:30 / 03:30') 'the short check reports time for the temporary VM in Korean'
+$script:messages = @()
 $r = Run $first @((Reply 100 31000), (Reply 200 5000))
 Check (-not $r.ok -and $r.reason -eq 'guest_restarted') 'a new agent pid is a restart'
+Check ($script:messages.Count -eq 1 -and $script:messages[0] -match '00:30 / 03:30') 'a failed sample reports no progress'
 $r = Run $first @((Reply 100 31000), (Reply 100 2000))
 Check (-not $r.ok -and $r.reason -eq 'guest_restarted') 'falling uptime is a restart'
 $r = Run $first @((Reply 100 31000), (Reply 100 61000 $false $true))
@@ -71,8 +77,13 @@ Check ((Get-DesktopHoldSeconds ([pscustomobject]@{ monitor_analyzed = $null })) 
 Check ((Get-DesktopHoldSeconds ([pscustomobject]@{ monitor_analyzed = [pscustomobject]@{ read_error = 5 } })) -eq 720 -and
        (Get-DesktopHoldSeconds ([pscustomobject]@{ monitor_analyzed = 2 })) -eq 720) 'an unreadable or unexpected value is held 720 s'
 $script:replies = (Steady 25); $script:calls = 0
+$script:messages = @()
+$script:WintainerLang = 'en'
 $r = Test-DesktopHold 'w' $first 720
 Check ($r.ok -and $r.samples -eq 24 -and $r.seconds -eq 720 -and $null -eq $r.reason) "the long hold passes after 24 samples ($($r.samples))"
+Check ($script:messages.Count -eq 24 -and $script:messages[0] -match 'temporary VM.*00:30 / 12:00' -and
+       $script:messages[-1] -match '12:00 / 12:00') 'the long check reports the 12 minute interval in English'
+$script:WintainerLang = $null
 $script:replies = (Steady 12) + @(Reply 200 5000); $script:calls = 0
 $r = Test-DesktopHold 'w' $first 720
 Check (-not $r.ok -and $r.reason -eq 'guest_restarted' -and $r.samples -eq 13) "a restart after 6 minutes fails the long hold ($($r.samples))"

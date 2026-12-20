@@ -90,9 +90,10 @@ inline unsigned retry_ms(unsigned failures) {
 }
 
 // What a tile says under its picture.
+struct Size { uint32_t width, height; };
 enum class Picture { none, screen, windows };
 inline std::wstring state_text(const std::string& state, bool window_open, bool opening, bool connected, Picture picture,
-                               ui::Language language = ui::Language::ko) {
+                               ui::Language language = ui::Language::ko, Size frame = {}) {
     const auto say = [language](const wchar_t* ko, const wchar_t* en) { return std::wstring(ui::pick(language, ko, en)); };
     if (state == "Preparing") return say(L"이미지 준비 중", L"Preparing the image");
     if (state == "Starting") return say(L"시작 중", L"Starting");
@@ -104,19 +105,32 @@ inline std::wstring state_text(const std::string& state, bool window_open, bool 
     }
     if (opening) return say(L"창을 여는 중", L"Opening its window");
     if (window_open) return say(L"창에서 보는 중", L"Shown in its window");
-    if (!connected) return say(L"VM 화면을 기다리는 중", L"Waiting for the screen");
-    if (picture == Picture::screen) return say(L"진짜 바탕화면", L"Desktop");
-    if (picture == Picture::windows) return say(L"AI 창 보기", L"AI windows");
-    return say(L"연결됨", L"Connected");
+    if (!connected || picture == Picture::none) return say(L"VM 화면을 기다리는 중", L"Waiting for the screen");
+    auto caption = picture == Picture::screen ? say(L"진짜 바탕화면", L"Desktop") : say(L"AI 창 보기", L"AI windows");
+    if (frame.width && frame.height)
+        caption += L" · " + std::to_wstring(frame.width) + L"×" + std::to_wstring(frame.height);
+    return caption;
 }
 // The color of the dot before that text.
 enum class Tone { good, busy, idle, info, bad };
-inline Tone state_tone(const std::string& state, bool window_open, bool opening, bool connected) {
+inline Tone state_tone(const std::string& state, bool window_open, bool opening, bool connected, Picture picture) {
     if (state == "Preparing" || state == "Starting") return Tone::busy;
     if (state == "Stopping") return Tone::idle;
     if (state != "Running") return Tone::bad;
     if (opening || window_open) return Tone::info;
-    return connected ? Tone::good : Tone::busy;
+    return connected && picture != Picture::none ? Tone::good : Tone::busy;
+}
+
+// Set-VmResolution allows 240 s for the change. Leave time for launcher startup and reporting too.
+inline constexpr uint32_t kResizeWaitMs = (240 + 60) * 1000;
+inline std::wstring resize_message(const std::wstring& size, bool started, bool finished, uint32_t code, ui::Language language) {
+    const auto say = [language](const wchar_t* ko, const wchar_t* en) { return std::wstring(ui::pick(language, ko, en)); };
+    if (!started) return say(L"화면 크기 변경을 시작하지 못했습니다.", L"Could not start the screen size change.");
+    if (!finished) return say(L"화면 크기 변경 결과를 아직 확인하지 못했습니다. 작업이 계속될 수 있습니다.",
+                              L"Screen size unconfirmed. The change may still be in progress.");
+    if (code != 0) return say(L"화면 크기를 확인하지 못했습니다(종료 코드 ", L"Could not confirm the screen size (exit code ") +
+                          std::to_wstring(code) + L").";
+    return say(L"화면 크기를 ", L"Screen size set to ") + size + say(L"로 바꿨습니다.", L".");
 }
 
 // Keyboard moves between tiles: the tile `step` away in reading order (left/right) or one row away (up/down,
@@ -131,7 +145,6 @@ inline int neighbor(int current, int count, int columns, int dx, int dy) {
 }
 
 // The kept thumbnail: the frame scaled to fit max_width x max_height, never enlarged, at least 1x1.
-struct Size { uint32_t width, height; };
 inline Size thumbnail_size(uint32_t width, uint32_t height, uint32_t max_width, uint32_t max_height) {
     if (!width || !height || !max_width || !max_height) return {0, 0};
     if (width <= max_width && height <= max_height) return {width, height};

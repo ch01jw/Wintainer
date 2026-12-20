@@ -125,7 +125,7 @@ Check ($null -eq (Get-DesktopHolder 'live')) 'the asking workspace is never its 
 # ---- 2026-11-17 (found while using it on the user PC): one name for one running VM, the agent's refusal in plain
 # words, what a kernel debug VM leaves behind, and the picture of a VM without a logged-on desktop ----
 foreach ($name in 'Clear-StaleActionFiles', 'Control', 'Get-Win32Text', 'Get-NameLabel', 'Assert-NameFree', 'Get-WorkspaceRecord', 'Get-StaleKernelDebug', 'Save-WindowsView', 'Find-KernelDebugger',
-                  'Test-MicrosoftSigned', 'Get-SafeText', 'Get-PngSize', 'Test-FrameFile', 'Read-VmScreen') {
+                  'Test-MicrosoftSigned', 'Get-SafeText', 'Get-PngSize', 'Get-CaptureSizeLabel', 'Test-FrameFile', 'Read-VmScreen') {
     $f = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
     if (-not $f) { throw "missing $name" }
     . ([scriptblock]::Create($f.Extent.Text))
@@ -224,6 +224,14 @@ $script:windows = @((Win 11 ("Fr" + $esc + "[31mont" + [char]0x202E) 'A' 50 40 1
 $script:asked = @()
 $shot = Join-Path $testArea 'view.png'
 $v = Save-WindowsView $vm $shot
+Check ((Get-CaptureSizeLabel $shot) -eq ' (640x480)') 'show the saved canvas size even if a different size was requested'
+$tiny = Join-Path $testArea 'tiny.png'
+[IO.File]::WriteAllBytes($tiny, [byte[]](137, 80, 78, 71))
+Check ((Get-CaptureSizeLabel $tiny) -eq '') 'a short header produces no misleading size'
+[IO.File]::WriteAllBytes($tiny, (New-Object byte[] 24))
+Check ((Get-CaptureSizeLabel $tiny) -eq '') 'a non-PNG file produces no size'
+Remove-Item -LiteralPath $tiny
+Check ((Get-CaptureSizeLabel $tiny) -eq '') 'an unavailable file does not fail the status message'
 $img = [System.Drawing.Bitmap]::FromFile($shot)
 try {
     Check ($v.Count -eq 2 -and ($v.Titles -join '|') -eq 'Fr[31mont|BackClass') 'the windows that could be captured are drawn and named, front first; a title loses its control characters, one without a title goes by its class'
@@ -241,6 +249,7 @@ $script:windows = @(1..15 | ForEach-Object { Win 11 "W$_" 'A' (20000 + $_) 9000 
 $script:asked = @()
 $far = Join-Path $testArea 'far.png'
 $v = Save-WindowsView $vm $far
+Check ((Get-CaptureSizeLabel $far) -eq ' (7680x4320)') 'report the saved size for a large composite too'
 $img = [System.Drawing.Bitmap]::FromFile($far)
 try { Check ($script:asked.Count -eq 12 -and $v.Count -eq 12 -and $img.Width -eq 7680 -and $img.Height -eq 4320) '15 windows far outside: 12 are captured and the picture stops at 7680x4320' } finally { $img.Dispose() }
 $script:windows = @((Win 44 'Tiny' 'D' 0 0 8 8), (Win 33 'Uncapturable' 'C' 0 0 200 200))

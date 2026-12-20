@@ -267,6 +267,8 @@ wintainer inspect report                # the whole VM record (JSON)
 
 `screenshot` captures the logged-on desktop. In a VM without a desktop (`--no-desktop`, `--program`) it draws the windows that are shown into one picture and saves it. To capture one window only, add `--window HWND` (or `HWND:PID`). This also works in a VM without a desktop.
 
+In `inspect`, `Running` describes the VM lifecycle. The current release leaves `automation_ready` set to `false` even when the desktop is visible. That field cannot tell you whether or when the screen became available.
+
 ### desktop
 
 ```powershell
@@ -328,6 +330,9 @@ wintainer resolution report 2560x1440                # a running VM
 ```
 
 - Overview window: **Screen size** in the New VM dialog (default 1920x1080; "Unchanged" is 640x480). For a running VM, right-click the card → **Screen size** (1280x720, 1600x900, 1920x1080, 2560x1440, 3840x2160).
+- The overview card waits for the first frame, then displays its pixel dimensions before scaling. When the stream disconnects, the card clears both the picture and its dimensions.
+- If the overview times out waiting for a size change, it reports that the result is unconfirmed. The change may still be in progress.
+- The plain text output of `wintainer screenshot` shows the saved PNG dimensions alongside the path. For a single window this is the window image size. For several windows drawn together it is the canvas size.
 - A virtual monitor (Wintainer Display, an IddCx driver) is attached inside the VM and set to that size. Each VM has its own, so several VMs run at different sizes, and a VM without a desktop (`--no-desktop`, app-window view) works too. The first time takes about 10 seconds, including the driver installation. A later change takes a few seconds.
 - The driver is installed only inside the VM. It is signed with a one-time certificate that is made in that VM (the key is deleted after signing, and the certificate is only in the trust list of that VM). Nothing is installed on this PC.
 - For a size that is not in the list, the virtual monitor is attached again with that size. The record inside the VM is `C:\Windows\DBI\display\last-result.json`.

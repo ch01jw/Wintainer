@@ -268,6 +268,7 @@ struct Stream {
     SOCKET active = INVALID_SOCKET;      // guarded by socket_lock: shut down by retire() to wake a blocked recv
     SRWLOCK lock = SRWLOCK_INIT;
     uint32_t width{}, height{}, mode{};  // guarded by lock: the thumbnail, not the guest frame
+    hub::Size frame{};                   // original size of the same frame, under the same lock
     std::vector<uint8_t> pixels;         // guarded by lock
     std::thread thread;
 };
@@ -343,6 +344,7 @@ public:
         stream.pixels.swap(copy);
         stream.width = width_;
         stream.height = height_;
+        stream.frame = {receiver.width(), receiver.height()};
         stream.mode = receiver.mode();
         ReleaseSRWLockExclusive(&stream.lock);
         return true;
@@ -459,7 +461,13 @@ void stream_main(Stream* stream) {
             std::lock_guard guard(stream->socket_lock);
             stream->active = INVALID_SOCKET;
         }
+        // The next connection must deliver its own first frame before the card can show a live picture.
+        AcquireSRWLockExclusive(&stream->lock);
         stream->connected = false;
+        stream->width = stream->height = stream->mode = 0;
+        stream->frame = {};
+        stream->pixels.clear();
+        ReleaseSRWLockExclusive(&stream->lock);
         closesocket(socket);
         notify(*stream);
         if (leave) break;
@@ -1344,14 +1352,10 @@ void resize_vm(const std::string& id, const std::wstring& size) {
                          L" -Id " + wide(id) + L" -Resolution " + size;
     const Language lang = language;
     if (!spawn(Action::resize, id, [command, id, label, size, lang] {
-            const auto outcome = run(command, 180000, true);
+            const auto outcome = run(command, hub::kResizeWaitMs, true);
             const bool ok = outcome.finished && outcome.code == 0;
             finish(Action::resize, id, ok,
-                   ok ? label + ui::pick(lang, L": 화면 크기를 ", L": screen size set to ") + size + ui::pick(lang, L"로 바꿨습니다.", L".")
-                      : label + ui::pick(lang, L": 화면 크기를 바꾸지 못했습니다(", L": could not change the screen size (") +
-                            (outcome.finished ? ui::pick(lang, L"종료 코드 ", L"exit code ") + std::to_wstring(outcome.code)
-                                              : std::wstring(ui::pick(lang, L"시간 초과", L"timed out"))) +
-                            L").");
+                   label + L" · " + hub::resize_message(size, outcome.started, outcome.finished, outcome.code, lang));
         })) {
         say(T(L"화면 크기 작업을 시작하지 못했습니다.", L"Could not start the screen size change."));
         return;
@@ -1513,11 +1517,15 @@ void paint_card(HWND window, HDC dc, size_t i) {
     RECT picture{cell.left, cell.top, cell.right, cell.bottom - caption};
     ui::round_rect(dc, picture, static_cast<float>(scaled(window, 4)), colors.picture);
     hub::Picture kind = hub::Picture::none;
+    hub::Size frame{};
+    bool connected = false;
     bool drawn = false;
     if (vm.stream) {
         Stream& stream = *vm.stream;
         AcquireSRWLockShared(&stream.lock);
+        connected = stream.connected;
         if (stream.width && stream.height && stream.pixels.size() == static_cast<size_t>(stream.width) * stream.height * 4) {
+            frame = stream.frame;
             kind = stream.mode == static_cast<uint32_t>(wire::Mode::screen) ? hub::Picture::screen : hub::Picture::windows;
             const auto place = wire::place(picture.right - picture.left, picture.bottom - picture.top, stream.width, stream.height, 4.0);
             BITMAPINFO info{};
@@ -1535,11 +1543,10 @@ void paint_card(HWND window, HDC dc, size_t i) {
         }
         ReleaseSRWLockShared(&stream.lock);
     }
-    const bool connected = vm.stream && vm.stream->connected;
     const bool stopping = vm.stop_requested && vm.row.state == "Running";
     const auto text = stopping ? std::wstring(T(L"끄는 중", L"Stopping"))
-                               : hub::state_text(vm.row.state, vm.window_open, vm.opening, connected, kind, language);
-    const auto tone = stopping ? hub::Tone::idle : hub::state_tone(vm.row.state, vm.window_open, vm.opening, connected);
+                               : hub::state_text(vm.row.state, vm.window_open, vm.opening, connected, kind, language, frame);
+    const auto tone = stopping ? hub::Tone::idle : hub::state_tone(vm.row.state, vm.window_open, vm.opening, connected, kind);
     if (!drawn) {
         const bool taken = vm.row.state == "Running" && !vm.window_open && !vm.opening && vm.busy;
         const auto note = taken ? std::wstring(T(L"다른 창이 이 VM 화면을 쓰고 있습니다", L"Another window is using this VM's screen")) : text;

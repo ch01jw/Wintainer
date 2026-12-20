@@ -1372,6 +1372,16 @@ function Get-PngSize([byte[]]$bytes) {
     $height = ([long]$bytes[20] -shl 24) -bor ([long]$bytes[21] -shl 16) -bor ([long]$bytes[22] -shl 8) -bor [long]$bytes[23]
     return [pscustomobject]@{ Width = $width; Height = $height }
 }
+# Human-readable size of the saved image. The requested screen size can differ, especially
+# while the desktop is starting. Read only the PNG header, never decode or change the file.
+function Get-CaptureSizeLabel([string]$path) {
+    try {
+        $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($path))
+        try { $size = Get-PngSize ($reader.ReadBytes(24)) } finally { $reader.Dispose() }
+        if ($size -and $size.Width -gt 0 -and $size.Height -gt 0) { return " ($($size.Width)x$($size.Height))" }
+    } catch { } # A missing label must not turn a completed capture into a failure.
+    return ''
+}
 # Whether a capture file is where dbictl puts this VM's frames: <root>\workspaces\<id>\<guid>.png.
 function Test-FrameFile([string]$wid, [string]$frame) {
     if (-not $frame -or -not $wid) { return $false }
@@ -5220,7 +5230,10 @@ switch ($Command) {
             Copy-Item -LiteralPath $c.frame -Destination $shotTarget -Force
             Remove-Item -LiteralPath $c.frame -Force -ErrorAction SilentlyContinue
             if ($Json) { ConvertTo-AsciiJson ([ordered]@{ ok = $true; vm = $wid; path = $shotTarget; kind = 'window'; width = $c.reply.width; height = $c.reply.height }) }
-            else { Say (L "창 화면: $shotTarget" "Window: $shotTarget") }
+            else {
+                $sizeLabel = Get-CaptureSizeLabel $shotTarget
+                Say (L "창 화면${sizeLabel}: $shotTarget" "Window${sizeLabel}: $shotTarget")
+            }
             return
         }
         $screen = Read-VmScreen $wid
@@ -5233,7 +5246,8 @@ switch ($Command) {
                 throw ((L "이 VM에는 로그인된 바탕화면이 없고 떠 있는 창도 없어 저장할 화면이 없습니다. 프로그램을 띄운 뒤 다시 찍으세요(예: {0} exec -d {1} cmd.exe). 진짜 바탕화면이 필요하면 {0} desktop {1} 입니다." "This VM has no logged-on desktop and shows no window, so there is no screen to save. Start a program and try again (for example {0} exec -d {1} cmd.exe). For the logged-on desktop: {0} desktop {1}.") -f $frontEnd, $wid.Substring(0, 12))
             }
             if ($waiting) { Say (L '바탕화면이 90초 안에 준비되지 않았습니다.' 'The desktop was not ready within 90 s.') }
-            Say ((L "화면(로그인된 바탕화면이 없는 VM이라 떠 있는 창 {0}개를 모아 그렸습니다: {1}): {2}" "Screen (this VM has no logged-on desktop, so its {0} window(s) are drawn together: {1}): {2}") -f $view.Count, ((@($view.Titles) | Select-Object -First 4) -join ', '), $viewTarget)
+            $sizeLabel = if ($Json) { '' } else { Get-CaptureSizeLabel $viewTarget }
+            Say ((L "화면{3}(로그인된 바탕화면이 없는 VM이라 떠 있는 창 {0}개를 모아 그렸습니다: {1}): {2}" "Screen{3} (this VM has no logged-on desktop, so its {0} window(s) are drawn together: {1}): {2}") -f $view.Count, ((@($view.Titles) | Select-Object -First 4) -join ', '), $viewTarget, $sizeLabel)
             if ($Json) { ConvertTo-AsciiJson ([ordered]@{ ok = $true; vm = $wid; path = $viewTarget; kind = 'windows_drawn_together'; windows = $view.Count }) }
             return
         }
@@ -5244,7 +5258,10 @@ switch ($Command) {
         Copy-Item -LiteralPath $c.frame -Destination $target -Force
         # display_epoch: what a click on coordinates of this picture can name, so the VM refuses it once its screen changed.
         if ($Json) { ConvertTo-AsciiJson ([ordered]@{ ok = $true; vm = $wid; path = $target; kind = 'screen'; width = $c.reply.width; height = $c.reply.height; display_epoch = $c.reply.display_epoch }) }
-        else { Say (L "화면: $target" "Screen: $target") }
+        else {
+            $sizeLabel = Get-CaptureSizeLabel $target
+            Say (L "화면${sizeLabel}: $target" "Screen${sizeLabel}: $target")
+        }
     }
     'stop' {
         # A kept VM named while none of its VMs runs: it is stopped already (every start of it left one more ended

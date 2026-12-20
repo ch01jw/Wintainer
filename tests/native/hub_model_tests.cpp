@@ -91,6 +91,8 @@ int main() {
         expect(state_text("Running", false, true, true, Picture::screen) == L"창을 여는 중", "opening wins");
         expect(state_text("Running", true, false, false, Picture::none) == L"창에서 보는 중", "window open");
         expect(state_text("Running", false, false, false, Picture::none) == L"VM 화면을 기다리는 중", "waiting for the stream");
+        expect(state_text("Running", false, false, true, Picture::none) == L"VM 화면을 기다리는 중",
+               "a connection without a first frame is still waiting");
         expect(state_text("Running", false, false, true, Picture::screen) == L"진짜 바탕화면", "logged-on desktop");
         expect(state_text("Running", false, false, true, Picture::windows) == L"AI 창 보기", "composed windows");
         expect(state_text("Odd", false, false, false, Picture::none) == L"상태: Odd", "unknown state shown as is");
@@ -141,16 +143,37 @@ int main() {
         using dbi::ui::Language;
         expect(state_text("Preparing", false, false, false, Picture::none, Language::en) == L"Preparing the image", "english preparing");
         expect(state_text("Running", false, false, true, Picture::screen, Language::en) == L"Desktop", "english desktop");
+        expect(state_text("Running", false, false, true, Picture::screen, Language::en, {1920, 1080}) == L"Desktop · 1920×1080",
+               "show the frame size even when the thumbnail is smaller");
+        expect(state_text("Running", false, false, true, Picture::windows, Language::ko, {640, 480}) == L"AI 창 보기 · 640×480",
+               "a composite labels its own canvas size");
+        expect(state_text("Running", false, false, false, Picture::screen, Language::en, {640, 480}) == L"Waiting for the screen",
+               "no stale dimensions after disconnect");
+        expect(state_text("Running", true, false, true, Picture::screen, Language::en, {640, 480}) == L"Shown in its window",
+               "an open viewer takes precedence over the old preview");
+        expect(state_text("Running", false, false, true, Picture::none, Language::en, {640, 480}) == L"Waiting for the screen",
+               "no dimensions until a frame arrives");
+        expect(resize_message(L"1280x720", true, true, 0, Language::en) == L"Screen size set to 1280x720.", "confirmed size");
+        expect(resize_message(L"1280x720", true, false, 0, Language::en).find(L"still be in progress") != std::wstring::npos,
+               "an expired wait is not a confirmed resize failure");
+        expect(resize_message(L"1280x720", false, false, 0, Language::ko).find(L"시작하지 못했습니다") != std::wstring::npos,
+               "launch failure is not a timeout");
+        expect(resize_message(L"1280x720", true, true, 1, Language::en).find(L"exit code 1") != std::wstring::npos,
+               "an unconfirmed size retains the launcher exit code");
         expect(state_text("Odd", false, false, false, Picture::none, Language::en) == L"State: Odd", "english unknown state");
         expect(std::wstring(program_problem(L"", Language::en)) == L"Type a program or pick one with Browse.", "english program problem");
         expect(std::wstring(program_problem(L"", Language::ko)) == L"띄울 프로그램을 적거나 '찾아보기'로 고르세요.", "korean stays the default");
 
         // The dot before the state text.
-        expect(state_tone("Preparing", false, false, false) == Tone::busy && state_tone("Starting", false, false, false) == Tone::busy, "preparing is busy");
-        expect(state_tone("Running", false, false, true) == Tone::good, "connected is good");
-        expect(state_tone("Running", false, false, false) == Tone::busy, "waiting for the stream is busy");
-        expect(state_tone("Running", true, false, true) == Tone::info && state_tone("Running", false, true, false) == Tone::info, "window is info");
-        expect(state_tone("Stopping", false, false, false) == Tone::idle && state_tone("Odd", false, false, false) == Tone::bad, "stopping idle, odd bad");
+        expect(state_tone("Preparing", false, false, false, Picture::none) == Tone::busy &&
+               state_tone("Starting", false, false, false, Picture::none) == Tone::busy, "preparing is busy");
+        expect(state_tone("Running", false, false, true, Picture::screen) == Tone::good, "a live picture is good");
+        expect(state_tone("Running", false, false, true, Picture::none) == Tone::busy, "still waiting for the first frame");
+        expect(state_tone("Running", false, false, false, Picture::screen) == Tone::busy, "a disconnected picture is not live");
+        expect(state_tone("Running", true, false, true, Picture::screen) == Tone::info &&
+               state_tone("Running", false, true, false, Picture::none) == Tone::info, "window is info");
+        expect(state_tone("Stopping", false, false, false, Picture::none) == Tone::idle &&
+               state_tone("Odd", false, false, false, Picture::none) == Tone::bad, "stopping idle, odd bad");
 
         // Keyboard moves between cards: reading order, rows of `columns`, clamped, no wrap into a missing row.
         expect(neighbor(-1, 5, 3, 1, 0) == 0 && neighbor(-1, 0, 3, 1, 0) == -1, "nothing selected: the first card");

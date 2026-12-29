@@ -9,11 +9,10 @@
 // SYSTEM) opens. Inference until the L1 check of this code: a link to the letter works too, and the letter, defined
 // by this agent (LocalSystem) in the global namespace, is seen by every session. Without a free letter (or when
 // defining one fails) the link points at the share's own path as before, and the answer says why (drive_error).
-// Letters are not taken back while the VM runs (a share removed leaves its letter naming nothing); a VM lives for
-// one workspace and has 23 letters. A lettered link names its share only through the letter: if the guest restarted
-// with its Public Desktop kept, the letters would be gone and another share could get the same letter under an old
-// link's name. A guest restart ends the workspace VM in this product (I-67), so that does not arise now; it must be
-// handled (record the share per letter, or clear links to letters naming nothing) before a guest may restart.
+// Letters are not taken back while the VM runs (a share removed leaves its letter naming nothing). A kept VM
+// retains its Desktop links but loses the live drive definitions. The guest records successful definitions so an
+// absent letter's old link can still be recognized on resume. A current definition always takes precedence; the
+// record never defines a drive or replaces a volume. New mounts allocate from the current free letters as usual.
 // An existing entry of that name is replaced only when it is one of these links (a symbolic link whose target is
 // exactly a dbi- VSMB share, or a file in one, directly or through a drive letter that names such a share now);
 // anything else of that name (a file, a folder, a junction, another link, a placeholder) is left alone and the
@@ -106,12 +105,39 @@ inline bool our_device(std::wstring_view device) {
 struct DriveTarget {
     bool defined{};       // the letter names something (a volume, a mapped drive, one of ours)
     std::wstring target;  // what it names now (the first entry of QueryDosDeviceW's list)
+    DWORD error{};        // a history lookup failure is not an absent history entry
 };
 struct Drives {
     std::function<DriveTarget(wchar_t)> query;
     std::function<DWORD(wchar_t, const std::wstring&)> define;  // ERROR_SUCCESS or why not
     std::function<DWORD(wchar_t, const std::wstring&)> remove;  // takes back exactly that definition
+    std::function<DriveTarget(wchar_t)> recorded;  // guest-owned history; only used when the live letter is absent
+    std::function<DWORD(wchar_t, const std::wstring&)> remember;
 };
+inline constexpr wchar_t kDriveHistoryKey[] = L"SOFTWARE\\DBI\\WorkspaceRuntime\\MountDrives";
+inline DriveTarget recorded_drive(wchar_t letter) {
+    if (letter < L'D' || letter > L'Z') return {};
+    const wchar_t name[2]{letter, L'\0'};
+    wchar_t buffer[256]{};
+    DWORD bytes = sizeof(buffer);
+    const LSTATUS read = RegGetValueW(HKEY_LOCAL_MACHINE, kDriveHistoryKey, name, RRF_RT_REG_SZ, nullptr, buffer, &bytes);
+    if (read == ERROR_FILE_NOT_FOUND || read == ERROR_PATH_NOT_FOUND) return {};
+    if (read != ERROR_SUCCESS) return {false, {}, static_cast<DWORD>(read)};
+    buffer[std::size(buffer) - 1] = L'\0';
+    const std::wstring target(buffer);
+    return our_device(target) ? DriveTarget{true, target} : DriveTarget{false, {}, ERROR_INVALID_DATA};
+}
+inline DWORD remember_drive(wchar_t letter, const std::wstring& target) {
+    if (letter < L'D' || letter > L'Z' || !our_device(target)) return ERROR_INVALID_PARAMETER;
+    HKEY key = nullptr;
+    const LSTATUS opened = RegCreateKeyExW(HKEY_LOCAL_MACHINE, kDriveHistoryKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr);
+    if (opened != ERROR_SUCCESS) return static_cast<DWORD>(opened);
+    const wchar_t name[2]{letter, L'\0'};
+    const LSTATUS written = RegSetValueExW(key, name, 0, REG_SZ, reinterpret_cast<const BYTE*>(target.c_str()),
+                                          static_cast<DWORD>((target.size() + 1) * sizeof(wchar_t)));
+    RegCloseKey(key);
+    return static_cast<DWORD>(written);
+}
 inline Drives system_drives() {
     return {
         [](wchar_t letter) -> DriveTarget {
@@ -131,7 +157,8 @@ inline Drives system_drives() {
             const wchar_t device[3]{letter, L':', L'\0'};
             return DefineDosDeviceW(DDD_REMOVE_DEFINITION | DDD_EXACT_MATCH_ON_REMOVE | DDD_RAW_TARGET_PATH | DDD_NO_BROADCAST_SYSTEM,
                                     device, target.c_str()) ? ERROR_SUCCESS : GetLastError();
-        }};
+        },
+        recorded_drive, remember_drive};
 }
 
 // The letter for a share: the one that names it already (mounted before), else the first free one from Z: down to
@@ -142,6 +169,8 @@ struct Drive {
     const char* error{};
     DWORD win32{};
     bool win32_known = true;  // false: no Windows call failed (all letters taken)
+    bool rollback_attempted{};
+    DWORD rollback_win32{};
 };
 inline Drive drive_for(std::string_view id, const Drives& drives) {
     const auto device = share_device(id);
@@ -154,13 +183,20 @@ inline Drive drive_for(std::string_view id, const Drives& drives) {
     if (!free_letter) return {0, false, "no_free_drive_letter", 0, false};
     const DWORD error = drives.define(free_letter, device);
     if (error != ERROR_SUCCESS) return {0, false, "drive_define_failed", error};
+    if (drives.remember) {
+        const DWORD saved = drives.remember(free_letter, device);
+        if (saved != ERROR_SUCCESS) {
+            const DWORD removed = drives.remove(free_letter, device);
+            return {0, false, "drive_record_failed", saved, true, true, removed};
+        }
+    }
     return {free_letter, false};
 }
 
 // True when a symbolic link's stored target is one of ours: the dbi- share of a canonical id, alone or followed by
 // exactly one file name of it ("\<file>", what link_in makes for a file); or the same through a drive letter
 // ("\??\Z:\" or "\??\Z:\<file>") that names such a share now.
-inline bool our_target(std::wstring_view substitute, const Drives& drives) {
+inline bool our_target(std::wstring_view substitute, const Drives& drives, DWORD* history_error = nullptr) {
     if (substitute.starts_with(kStoredPrefix)) {
         const auto rest = substitute.substr(kStoredPrefix.size());
         if (!id_at(rest)) return false;
@@ -173,7 +209,12 @@ inline bool our_target(std::wstring_view substitute, const Drives& drives) {
     if (letter < L'A' || letter > L'Z' || substitute.substr(nt.size() + 1, 2) != L":\\") return false;
     const auto file = substitute.substr(nt.size() + 3);
     if (!file.empty() && !valid_file(std::wstring(file))) return false;
-    const auto now = drives.query(letter);
+    auto now = drives.query(letter);
+    if (!now.defined && drives.recorded) now = drives.recorded(letter);
+    if (now.error != ERROR_SUCCESS) {
+        if (history_error) *history_error = now.error;
+        return false;
+    }
     return now.defined && our_device(now.target);
 }
 
@@ -198,7 +239,7 @@ struct Handle {
 
 // True when the entry `handle` was opened on (opened as itself, FILE_FLAG_OPEN_REPARSE_POINT) is a symbolic link
 // this agent made.
-inline bool our_link(HANDLE handle, const Drives& drives) {
+inline bool our_link(HANDLE handle, const Drives& drives, DWORD* history_error = nullptr) {
     std::vector<BYTE> buffer(MAXIMUM_REPARSE_DATA_BUFFER_SIZE);
     DWORD got = 0;
     if (!DeviceIoControl(handle, FSCTL_GET_REPARSE_POINT, nullptr, 0, buffer.data(), static_cast<DWORD>(buffer.size()), &got, nullptr) ||
@@ -209,12 +250,12 @@ inline bool our_link(HANDLE handle, const Drives& drives) {
     if (data->flags & 1) return false;  // SYMLINK_FLAG_RELATIVE: this agent makes absolute links only
     const std::size_t begin = offsetof(SymlinkReparse, path) + data->substitute_offset;
     if (begin + data->substitute_length > got) return false;
-    return our_target(std::wstring_view(reinterpret_cast<const wchar_t*>(buffer.data() + begin), data->substitute_length / sizeof(wchar_t)), drives);
+    return our_target(std::wstring_view(reinterpret_cast<const wchar_t*>(buffer.data() + begin), data->substitute_length / sizeof(wchar_t)), drives, history_error);
 }
-inline bool our_link(const std::wstring& path, const Drives& drives) {
+inline bool our_link(const std::wstring& path, const Drives& drives, DWORD* history_error = nullptr) {
     Handle entry(CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                              OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr));
-    return entry && our_link(entry.value, drives);
+    return entry && our_link(entry.value, drives, history_error);
 }
 
 // Deletes the entry the handle is open on (it needs DELETE access). POSIX semantics take the name away at once
@@ -237,10 +278,12 @@ inline nlohmann::json link_in(const std::wstring& folder, std::string_view id, c
         Handle entry(CreateFileW(path.c_str(), DELETE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                                  OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr));
         const DWORD open_error = entry ? ERROR_SUCCESS : GetLastError();
+        DWORD history_error = ERROR_SUCCESS;
         if (entry) {
-            if (!our_link(entry.value, drives)) {
+            if (!our_link(entry.value, drives, &history_error)) {
                 result["ok"] = false;
-                result["error"] = "name_taken";
+                result["error"] = history_error ? "mount_history_failed" : "name_taken";
+                if (history_error) result["win32"] = history_error;
                 return result;
             }
             // An earlier link of ours (this or another share): removing a link never touches its target.
@@ -255,8 +298,9 @@ inline nlohmann::json link_in(const std::wstring& folder, std::string_view id, c
             // Something of that name that cannot be opened for deleting (in use without delete sharing, or not ours
             // to open): left alone, and named for what it is.
             result["ok"] = false;
-            result["error"] = our_link(path, drives) ? "replace_failed" : "name_taken";
-            result["win32"] = open_error;
+            result["error"] = our_link(path, drives, &history_error) ? "replace_failed" : "name_taken";
+            if (history_error) result["error"] = "mount_history_failed";
+            result["win32"] = history_error ? history_error : open_error;
             return result;
         }
     }
@@ -274,6 +318,10 @@ inline nlohmann::json link_in(const std::wstring& folder, std::string_view id, c
         result["drive_error"] = drive.error;
         result["drive_win32"] = drive.win32;
         if (!drive.win32_known) result["drive_win32_known"] = false;
+        if (drive.rollback_attempted) {
+            result["drive_rollback_win32"] = drive.rollback_win32;
+            result["drive_definition_left"] = drive.rollback_win32 != ERROR_SUCCESS;
+        }
     }
     result["target"] = to_utf8(target);
     if (!CreateSymbolicLinkW(path.c_str(), target.c_str(), file.empty() ? SYMBOLIC_LINK_FLAG_DIRECTORY : 0)) {

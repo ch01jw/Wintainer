@@ -94,6 +94,9 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'wintainer.ps1') -Destination (J
     (@{ product = 'Wintainer'; root = $Root } | ConvertTo-Json), (New-Object Text.UTF8Encoding($false)))
 # The MCP server (2026-12-03): an AI tool starts it as a stdio server; it runs wintainer.ps1 next to it.
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'wintainer-mcp.ps1') -Destination (Join-Path $Output 'wintainer-mcp.ps1')
+# Optional application recipes are scripts and pinned dependency metadata only. No Epic or network-helper binary
+# is redistributed; the UEFN recipe downloads its verified helper on request and runs it inside the guest only.
+Copy-Item -LiteralPath (Join-Path $projectRoot 'apps') -Destination (Join-Path $Output 'apps') -Recurse
 [IO.File]::WriteAllText((Join-Path $Output 'wintainer-mcp.cmd'),
     "@echo off`r`npowershell.exe -NoProfile -ExecutionPolicy Bypass -File `"%~dp0wintainer-mcp.ps1`" %*`r`nexit /b %ERRORLEVEL%`r`n",
     (New-Object Text.ASCIIEncoding))

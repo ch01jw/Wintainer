@@ -364,6 +364,41 @@ int main() {
         write(vm / L"result.txt", "from the vm");
         copied = copy("from_vm", L"item", vm / L"result.txt");
         expect(copied.value("state", "") == "done" && text_of(share / L"item") == "from the vm", "a file copied out of the VM lands under the host's name: " + copied.dump());
+        // Read-only sources remain untouched, while outgoing staging copies can be cleaned after delivery.
+        const auto readonly = [](const fs::path& path) { return (GetFileAttributesW(path.c_str()) & FILE_ATTRIBUTE_READONLY) != 0; };
+        write(vm / L"readonly.txt", "preserve the guest source");
+        expect(SetFileAttributesW((vm / L"readonly.txt").c_str(), FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_ARCHIVE) != FALSE,
+               "the outgoing read-only fixture is prepared");
+        copied = copy("from_vm", L"readonly-item", vm / L"readonly.txt");
+        const bool outgoing_attributes = readonly(vm / L"readonly.txt") && !readonly(share / L"readonly-item") &&
+            (GetFileAttributesW((share / L"readonly-item").c_str()) & FILE_ATTRIBUTE_ARCHIVE);
+        SetFileAttributesW((vm / L"readonly.txt").c_str(), FILE_ATTRIBUTE_NORMAL);
+        SetFileAttributesW((share / L"readonly-item").c_str(), FILE_ATTRIBUTE_NORMAL);
+        expect(copied.value("state", "") == "done" && outgoing_attributes && text_of(share / L"readonly-item") == "preserve the guest source",
+               "cp-out clears only the staging copy's read-only bit, keeping its other attributes and source: " + copied.dump());
+
+        fs::create_directories(vm / L"readonly-tree" / L"inner");
+        write(vm / L"readonly-tree" / L"inner" / L"note.txt", "nested read-only source");
+        expect(SetFileAttributesW((vm / L"readonly-tree" / L"inner" / L"note.txt").c_str(), FILE_ATTRIBUTE_READONLY) != FALSE,
+               "the nested read-only fixture is prepared");
+        copied = copy("from_vm", L"readonly-tree-copy", vm / L"readonly-tree");
+        const auto nested_source = vm / L"readonly-tree" / L"inner" / L"note.txt";
+        const auto nested_copy = share / L"readonly-tree-copy" / L"inner" / L"note.txt";
+        const bool nested_attributes = readonly(nested_source) && !readonly(nested_copy);
+        SetFileAttributesW(nested_source.c_str(), FILE_ATTRIBUTE_NORMAL);
+        SetFileAttributesW(nested_copy.c_str(), FILE_ATTRIBUTE_NORMAL);
+        expect(copied.value("state", "") == "done" && nested_attributes && text_of(nested_copy) == "nested read-only source",
+               "cp-out also leaves nested staging files writable without changing their sources: " + copied.dump());
+
+        write(share / L"readonly-in.txt", "incoming read-only source");
+        expect(SetFileAttributesW((share / L"readonly-in.txt").c_str(), FILE_ATTRIBUTE_READONLY) != FALSE,
+               "the incoming read-only fixture is prepared");
+        copied = copy("to_vm", L"readonly-in.txt", vm);
+        const bool incoming_attributes = readonly(share / L"readonly-in.txt") && readonly(vm / L"readonly-in.txt");
+        SetFileAttributesW((share / L"readonly-in.txt").c_str(), FILE_ATTRIBUTE_NORMAL);
+        SetFileAttributesW((vm / L"readonly-in.txt").c_str(), FILE_ATTRIBUTE_NORMAL);
+        expect(copied.value("state", "") == "done" && incoming_attributes && text_of(vm / L"readonly-in.txt") == "incoming read-only source",
+               "cp-in preserves the source and destination read-only attributes: " + copied.dump());
         copied = copy("from_vm", L"item2", vm / L"missing.txt");
         expect(copied.value("state", "") == "failed" && copied.value("win32", 0u) == ERROR_FILE_NOT_FOUND && copied.contains("failed_path") &&
                    !fs::exists(share / L"item2"), "a missing source is a failed copy that names it: " + copied.dump());

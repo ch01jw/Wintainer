@@ -74,8 +74,10 @@ bool raw_symlink(const std::wstring& link, const std::wstring& substitute, ULONG
 // Drive letters as a map (letter -> target); define() and remove() record each call, and define() may be told to fail.
 struct FakeDrives {
     std::map<wchar_t, std::wstring> letters;
+    std::map<wchar_t, std::wstring> history;
     std::vector<std::pair<wchar_t, std::wstring>> defined, removed;
     DWORD fail = ERROR_SUCCESS;
+    DWORD history_error = ERROR_SUCCESS, remember_error = ERROR_SUCCESS, remove_error = ERROR_SUCCESS;
     Drives drives() {
         return {[this](wchar_t letter) -> DriveTarget {
                     const auto found = letters.find(letter);
@@ -89,9 +91,20 @@ struct FakeDrives {
                 },
                 [this](wchar_t letter, const std::wstring& target) -> DWORD {
                     removed.emplace_back(letter, target);
+                    if (remove_error != ERROR_SUCCESS) return remove_error;
                     const auto found = letters.find(letter);
                     if (found == letters.end() || found->second != target) return ERROR_FILE_NOT_FOUND;
                     letters.erase(found);
+                    return ERROR_SUCCESS;
+                },
+                [this](wchar_t letter) -> DriveTarget {
+                    if (history_error != ERROR_SUCCESS) return {false, {}, history_error};
+                    const auto found = history.find(letter);
+                    return found == history.end() ? DriveTarget{} : DriveTarget{true, found->second};
+                },
+                [this](wchar_t letter, const std::wstring& target) -> DWORD {
+                    if (remember_error != ERROR_SUCCESS) return remember_error;
+                    history[letter] = target;
                     return ERROR_SUCCESS;
                 }};
     }
@@ -179,6 +192,16 @@ int main() {
             fake.letters[L'Y'] = device;
             const auto got = drive_for(kId, fake.drives());
             expect(got.letter == L'Y' && got.reused && fake.defined.empty(), "the share's letter is found below a free one");
+        }
+        for (DWORD rollback_error : {static_cast<DWORD>(ERROR_SUCCESS), static_cast<DWORD>(ERROR_ACCESS_DENIED)}) {
+            FakeDrives failed_record;
+            failed_record.remember_error = ERROR_WRITE_FAULT;
+            failed_record.remove_error = rollback_error;
+            const auto got = drive_for(kId, failed_record.drives());
+            expect(!got.letter && std::string(got.error) == "drive_record_failed" && got.win32 == ERROR_WRITE_FAULT &&
+                       got.rollback_attempted && got.rollback_win32 == rollback_error && failed_record.removed.size() == 1 &&
+                       failed_record.letters.empty() == (rollback_error == ERROR_SUCCESS),
+                   "a history write failure retains its original error and the definition rollback outcome");
         }
         {
             // The system's letters on this host, read only (QueryDosDeviceW): the system drive names a device, and
@@ -301,6 +324,30 @@ int main() {
                    "a link in use is not replaced: " + held.dump());
         }
         expect(our_link(folder + L"\\data", drives), "the link in use is still there afterwards");
+        {
+            // The guest kept its desktop and mount history, but reboot discarded the DOS device definitions.
+            FakeDrives resumed;
+            resumed.all_taken_but(spare);
+            resumed.history = fake.history;
+            expect(our_link(folder + L"\\data", resumed.drives()), "a recorded mount is recognized after its drive definition is lost");
+            const auto restored = link_in(folder, "0f2b6c1e-1111-4222-8333-944455556666", L"data", {}, resumed.drives());
+            expect(restored.value("ok", false) && restored.value("replaced", false) && restored.value("drive", "") == spare_drive &&
+                       resumed.defined.size() == 1 && resumed.history.at(spare) == share_device("0f2b6c1e-1111-4222-8333-944455556666"),
+                   "resume replaces the owned link and reuses the free letter for the new share: " + restored.dump());
+            resumed.letters[spare] = L"\\Device\\HarddiskVolume42";
+            expect(!our_link(folder + L"\\data", resumed.drives()), "a current volume takes precedence over an old mount record");
+            const auto preserved = link_in(folder, kId, L"data", {}, resumed.drives());
+            expect(preserved.value("error", "") == "name_taken" && resumed.defined.size() == 1,
+                   "a redefined letter is left alone even when mount history exists");
+            resumed.letters.erase(spare);
+            resumed.history[spare] = L"\\Device\\HarddiskVolume42";
+            expect(!our_link(folder + L"\\data", resumed.drives()), "history that is not a canonical Wintainer share is ignored");
+            resumed.history_error = ERROR_ACCESS_DENIED;
+            const auto unreadable = link_in(folder, kId, L"data", {}, resumed.drives());
+            expect(unreadable.value("error", "") == "mount_history_failed" && unreadable.value("win32", 0) == ERROR_ACCESS_DENIED &&
+                       resumed.defined.size() == 1 && !unreadable.contains("replaced"),
+                   "unreadable history is reported with its Windows error without replacing the link");
+        }
         {
             // The letter no longer names the share (the VM restarted, or someone redefined it): the link is not
             // ours any more, and the name is left alone.

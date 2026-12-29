@@ -1084,11 +1084,13 @@ function Clear-FileCopies([string]$except) {
     }
 }
 # One control call, tried again a few times: right after the logon the agent can be moving to the new session.
-function Control-Retry([string]$wid, [hashtable]$action, [string]$tag) {
+function Control-Retry([string]$wid, [hashtable]$action, [string]$tag, [switch]$AllowRefusal) {
     for ($attempt = 1; ; $attempt++) {
         try {
-            $r = Control $wid $action $tag
-            if ($r.acknowledged -or $attempt -ge 4) { return $r }
+            $r = Control $wid $action $tag -AllowRefusal:$AllowRefusal
+            # A guest response has a boolean ok. A helper connection-timeout reply only has error;
+            # keep retrying that transport failure while the guest is moving sessions.
+            if ($r.acknowledged -or ($AllowRefusal -and $r.reply.ok -is [bool]) -or $attempt -ge 4) { return $r }
         } catch { if ($attempt -ge 4) { throw } }
         Start-Sleep -Seconds 5
     }
@@ -1144,7 +1146,15 @@ function Add-Shares([string]$wid) {
         if ($state -ne 'Attached') { Say (L "붙이지 못했습니다($full): 공유 상태 $(if ($state) { $state } else { '확인 안 됨' })" "Could not mount ${full}: share state $(if ($state) { $state } else { 'not confirmed' })"); continue }
         $mount = @{ cmd = 'mount'; share = $shareId; name = $name }
         if ($source -ne $full) { $mount.file = Split-Path -Path $full -Leaf }  # a file: the file itself on the desktop
-        $shown = try { (Control-Retry $wid $mount 'mount').reply } catch { $null }
+        $shown = $null
+        for ($collision = 0; $collision -lt 16; $collision++) {
+            $mount.name = $name
+            $shown = try { (Control-Retry $wid $mount 'mount' -AllowRefusal).reply } catch { $null }
+            if (-not $shown -or $shown.error -ne 'name_taken') { break }
+            # Preserve an existing guest entry, including old kept-VM links without mount history.
+            # Only a name collision chooses another name; other failures retain their actual diagnosis.
+            if ($collision -lt 15) { $name = Get-MountName $full $taken }
+        }
         $visible = [bool]($shown -and $shown.ok -and $shown.reachable)
         # The agent also gives the share a drive letter (Node/Electron programs such as VS Code need one).
         $drive = if ($shown -and $shown.drive) { (L " = VM 안 $($shown.drive)\" " = $($shown.drive)\ in the VM") }
@@ -1730,8 +1740,24 @@ function Remove-TransferItem([string]$path) {
             $full = $aside
             $item = Get-Item -LiteralPath $full -Force
         }
-        if (-not $item.PSIsContainer) { [IO.File]::Delete($full); return }
+        # Copy-Item/robocopy retain the source's ReadOnly attribute. Only cp-in contains host-created
+        # staging copies and is shared read-only with the guest. Clear that bit on those copies after
+        # transfer, never on the original or on a guest-writable cp-out/received item.
+        $incomingCopy = (Split-Path $holder -Leaf) -eq 'cp-in'
+        if (-not $item.PSIsContainer) {
+            if ($incomingCopy -and ($item.Attributes -band [IO.FileAttributes]::ReadOnly)) {
+                $item.Attributes = $item.Attributes -band (-bnot [IO.FileAttributes]::ReadOnly)
+            }
+            [IO.File]::Delete($full); return
+        }
         if (Test-TreeHasLink $full) { Say (L "전송 폴더에 링크가 있어 지우지 않았습니다: $full" "The transfer folder holds a link, so it was not deleted: $full"); return }
+        if ($incomingCopy) {
+            foreach ($copy in $item.GetFiles('*', [IO.SearchOption]::AllDirectories)) {
+                if ($copy.Attributes -band [IO.FileAttributes]::ReadOnly) {
+                    $copy.Attributes = $copy.Attributes -band (-bnot [IO.FileAttributes]::ReadOnly)
+                }
+            }
+        }
         [IO.Directory]::Delete($full, $true)
     } catch { Say (L "전송 폴더를 비우지 못했습니다($full): $($_.Exception.Message)" "Could not clear the transfer folder (${full}): $($_.Exception.Message)") }
 }

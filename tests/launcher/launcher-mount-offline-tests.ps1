@@ -135,6 +135,34 @@ try {
     $share = @($script:calls | Where-Object { $_[1] -eq 'share' })
     $sharedPath = if ($share.Count -eq 1) { [string]$share[0][([array]::IndexOf($share[0], '--path')) + 1] } else { '' }
     Check ($s.Done -eq 1 -and $sharedPath -eq $spaced -and -not $sharedPath.EndsWith('\')) "a trailing backslash is dropped before dbictl: '$sharedPath'"
+    # The real retry path preserves agent refusals so an old kept-VM link is not reported as no answer.
+    $Share = @($spaced)
+    $retry = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Control-Retry' }, $true)
+    . ([scriptblock]::Create($retry.Extent.Text))
+    $script:guestNames = @(); $script:refusal = 'name_taken'; $script:alwaysRefuse = $false; $script:transportOnce = $false
+    function Control([string]$wid, [hashtable]$action, [string]$tag, [switch]$AllowRefusal) {
+        if (-not $AllowRefusal) { throw 'The mount reply must preserve the refusal.' }
+        $script:guestNames += [string]$action.name
+        if ($script:transportOnce -and $script:guestNames.Count -eq 1) {
+            return [pscustomobject]@{acknowledged=$false;helper_exit_code=2;reply=[pscustomobject]@{error='no matching guest connection within timeout'}}
+        }
+        if ($script:alwaysRefuse -or $script:guestNames.Count -eq 1) {
+            return [pscustomobject]@{acknowledged=$false;reply=[pscustomobject]@{ok=$false;error=$script:refusal}}
+        }
+        return [pscustomobject]@{acknowledged=$true;reply=[pscustomobject]@{ok=$true;reachable=$true;drive='Z:'}}
+    }
+    $s = Add-Shares '88888888-2222-3333-4444-555555555555'
+    Check ($s.Done -eq 1 -and $script:guestNames.Count -eq 2 -and $script:guestNames[0] -eq 'my data' -and
+           $script:guestNames[1] -eq 'my data (2)' -and $s.Items[0].Name -eq 'my data (2)') 'an occupied guest name is preserved and the actual new mount name is returned'
+    $script:guestNames = @(); $script:alwaysRefuse = $true
+    $s = Add-Shares '88888888-2222-3333-4444-555555555555'
+    Check ($s.Done -eq 0 -and $script:guestNames.Count -eq 16) 'persistent name collisions are bounded and remain a partial failure'
+    $script:guestNames = @(); $script:refusal = 'replace_failed'; $script:said = @()
+    $s = Add-Shares '88888888-2222-3333-4444-555555555555'
+    Check ($s.Done -eq 0 -and $script:guestNames.Count -eq 1 -and ($script:said -join ' ') -match 'replace_failed') 'a different agent refusal is reported without trying unrelated names'
+    $script:guestNames = @(); $script:alwaysRefuse = $false; $script:transportOnce = $true
+    $connected = Control-Retry '88888888-2222-3333-4444-555555555555' @{cmd='mount';share='abc123';name='data'} 'mount' -AllowRefusal
+    Check ($connected.acknowledged -and $script:guestNames.Count -eq 2) 'a helper connection timeout is retried and the next guest response succeeds'
     $Share = @()
 } finally {
     Remove-Item -LiteralPath $area -Recurse -Force -ErrorAction SilentlyContinue

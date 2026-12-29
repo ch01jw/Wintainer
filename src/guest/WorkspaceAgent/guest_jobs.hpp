@@ -432,7 +432,7 @@ inline DWORD CALLBACK copy_progress(LARGE_INTEGER, LARGE_INTEGER transferred, LA
 }
 // Copies a file, or a folder with what is in it. A link (any reparse point: symbolic link, junction, placeholder)
 // is not followed and not copied; it is counted. ERROR_SUCCESS or the first error, with its path in the job.
-inline DWORD copy_tree(Job& job, const std::wstring& from, const std::wstring& to, int depth) {
+inline DWORD copy_tree(Job& job, const std::wstring& from, const std::wstring& to, int depth, bool writable_staging) {
     const auto failed = [&](DWORD error, const std::wstring* where = nullptr) {
         std::lock_guard lock(job.mutex);
         if (job.failed_path.empty()) job.failed_path = where ? *where : from;
@@ -452,6 +452,16 @@ inline DWORD copy_tree(Job& job, const std::wstring& from, const std::wstring& t
         const DWORD error = copied ? static_cast<DWORD>(ERROR_SUCCESS) : GetLastError();
         job.current.store(0);
         if (!copied) return error == ERROR_REQUEST_ABORTED ? static_cast<DWORD>(ERROR_CANCELLED) : failed(error);
+        // Only cp-out's newly copied staging file must be deletable by the host after delivery.
+        // Preserve the guest source, directories, other attributes, and ordinary cp-in semantics.
+        if (writable_staging) {
+            const DWORD copied_attributes = GetFileAttributesW(to.c_str());
+            if (copied_attributes == INVALID_FILE_ATTRIBUTES) return failed(GetLastError(), &to);
+            if (copied_attributes & FILE_ATTRIBUTE_READONLY) {
+                const DWORD writable = copied_attributes & ~FILE_ATTRIBUTE_READONLY;
+                if (!SetFileAttributesW(to.c_str(), writable ? writable : FILE_ATTRIBUTE_NORMAL)) return failed(GetLastError(), &to);
+            }
+        }
         job.bytes.fetch_add((static_cast<std::uint64_t>(facts.nFileSizeHigh) << 32) | facts.nFileSizeLow);
         std::lock_guard lock(job.mutex);
         ++job.files;
@@ -474,7 +484,7 @@ inline DWORD copy_tree(Job& job, const std::wstring& from, const std::wstring& t
     do {
         const std::wstring leaf = entry.cFileName;
         if (leaf == L"." || leaf == L"..") continue;
-        if (const DWORD error = copy_tree(job, joined(from, leaf), joined(to, leaf), depth + 1)) return error;
+        if (const DWORD error = copy_tree(job, joined(from, leaf), joined(to, leaf), depth + 1, writable_staging)) return error;
     } while (FindNextFileW(search, &entry));
     const DWORD ended = GetLastError();
     return ended == ERROR_NO_MORE_FILES ? static_cast<DWORD>(ERROR_SUCCESS) : failed(ended);
@@ -519,7 +529,7 @@ inline void run_copy_body(const std::shared_ptr<Job>& job, bool into_vm, const s
         blame(to);
     } else if (into_vm && (error = ensure_folder(parent_of(to))) != ERROR_SUCCESS) {
         blame(to);
-    } else error = copy_tree(*job, from, to, 0);
+    } else error = copy_tree(*job, from, to, 0, !into_vm);
     std::lock_guard lock(job->mutex);
     job->win32 = error;
     job->state = !error ? State::done : error == ERROR_CANCELLED ? State::cancelled : State::failed;

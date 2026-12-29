@@ -85,6 +85,9 @@ target_include_directories(dbi_core SYSTEM PUBLIC "${json_include}")
 target_compile_definitions(dbi_core PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
 target_compile_options(dbi_core PUBLIC /W4 /WX /permissive- /utf-8 /EHsc)
 target_link_libraries(dbi_core PUBLIC advapi32 bcrypt version ole32 oleaut32 wbemuuid virtdisk ws2_32 rpcrt4 shell32 iphlpapi)
+# Image records add a digest and GUID below the user's root. Opt the host programs and their
+# filesystem tests into Windows' long-path support; do not change the machine-wide policy.
+target_sources(dbi_core INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/src/native/common/long-path.manifest")
 
 add_executable(dbictl src/native/cli/main.cpp)
 target_link_libraries(dbictl PRIVATE dbi_core)
@@ -502,7 +505,7 @@ add_test(NAME image_cache_failure_admission COMMAND dbi_image_cache_tests)
   # under the build's test-output folder.
   foreach(launcher_test broker-launch-failure-offline-tests launcher-offline-tests launcher-network-offline-tests launcher-mount-offline-tests launcher-cli-offline-tests
                           launcher-run-offline-tests launcher-prepare-offline-tests
-                          launcher-update-offline-tests)
+                          launcher-update-offline-tests uefn-offline-tests)
     add_test(NAME ${launcher_test} COMMAND powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass
              -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/launcher/${launcher_test}.ps1")
     set_tests_properties(${launcher_test} PROPERTIES TIMEOUT 180

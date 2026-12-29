@@ -16,6 +16,22 @@ if ($ExpectedComputerName -ne [Environment]::MachineName -or
 $DataRoot = [IO.Path]::GetFullPath($DataRoot).TrimEnd('\')
 $toolsPath = $PSScriptRoot
 
+function Initialize-UefnProjects([string]$Root,[string]$LocalAppData) {
+    $projects = Join-Path $Root 'User\Projects'
+    [IO.Directory]::CreateDirectory($projects) | Out-Null
+    # A fresh guest may have no Documents folder. UEFN rejects its relative fallback.
+    $config = Join-Path $LocalAppData 'UnrealEditorFortnite\Saved\Config\WindowsEditor'
+    $settings = Join-Path $config 'EditorPerProjectUserSettings.ini'
+    if ([IO.File]::Exists($settings)) { return }
+    [IO.Directory]::CreateDirectory($config) | Out-Null
+    $stream = [IO.File]::Open($settings,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write)
+    try {
+        $lines = @('[/Script/ValkyrieEditor.ValkyrieEditorConfig]',('LastCreatedProjectLocation=' + $projects.Replace('\','/')),'')
+        $bytes = [Text.Encoding]::UTF8.GetBytes(($lines -join [Environment]::NewLine))
+        $stream.Write($bytes,0,$bytes.Length)
+    } finally { $stream.Dispose() }
+}
+
 function Get-UefnTunnelConfig([int]$Port) {
     if ($Port -lt 1 -or $Port -gt 65535) { throw 'Invalid guest relay port.' }
     return @"
@@ -178,7 +194,8 @@ $editors = @(68..90 | ForEach-Object {
 })
 if ($editors.Count -ne 1) { throw 'Exactly one mounted Fortnite installation containing UEFN is required.' }
 $editor = $editors[0]
-foreach ($folder in @('DDC','User','Logs','Temp')) { New-Item -ItemType Directory -Path (Join-Path $DataRoot $folder) -Force | Out-Null }
+foreach ($folder in @('DDC','Logs','Temp')) { New-Item -ItemType Directory -Path (Join-Path $DataRoot $folder) -Force | Out-Null }
+Initialize-UefnProjects $DataRoot $env:LOCALAPPDATA
 $helper = Join-Path $toolsPath 'mihomo.exe'
 if ((Get-FileHash -LiteralPath $helper -Algorithm SHA256).Hash -ine $HelperSha256) { throw 'Guest network helper hash mismatch.' }
 $proxy = [uri]$env:HTTPS_PROXY

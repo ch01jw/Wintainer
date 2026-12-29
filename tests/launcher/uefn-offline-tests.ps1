@@ -8,12 +8,15 @@ function Check([bool]$Ok,[string]$Message){if($Ok){"ok   $Message"}else{"FAIL $M
 # Import full definitions at script scope so their parameter declarations are preserved.
 foreach($spec in @(
     @{File='apps\uefn\Start-UEFN.ps1';Names=@('Get-UefnAllowList','Get-UefnVmArguments','Assert-UefnInstallation','Get-UefnNetworkHelper','Invoke-UefnCli','Invoke-UefnGuest','Get-UefnRetryId')},
-    @{File='apps\uefn\Guest-UEFN.ps1';Names=@('Get-UefnTunnelConfig','Get-UefnBrowserFailure','Write-UefnSignInState')},
+    @{File='apps\uefn\Guest-UEFN.ps1';Names=@('Initialize-UefnProjects','Get-UefnTunnelConfig','Get-UefnBrowserFailure','Write-UefnSignInState')},
     @{File='scripts\wintainer.ps1';Names=@('L','Split-Volume','Split-VmPath','ConvertTo-MemoryMb','Join-CommandLine','ConvertFrom-CliArgs')},
     @{File='scripts\dbi-workspace.ps1';Names=@('Remove-TransferItem','Test-TreeHasLink')}
 )){
     $tokens=$null;$errors=$null;$ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $repo $spec.File),[ref]$tokens,[ref]$errors)
     Check (-not $errors) ($spec.File+' parses')
+    if ($spec.File -eq 'apps\uefn\Start-UEFN.ps1') {
+        $defaultSize=($ast.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq 'Resolution' }).DefaultValue.Value
+    }
     foreach($name in $spec.Names){
         $f=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
         if(-not $f){throw "Missing function $name"}; . ([scriptblock]::Create($f.Extent.Text))
@@ -28,13 +31,24 @@ try {
     [IO.File]::WriteAllText((Join-Path $bin 'UnrealEditorFortnite-Win64-Shipping.exe'),'fixture, not executable')
     Check ((Assert-UefnInstallation ($install+'\')) -eq $install) 'an installation with spaces and a trailing slash is normalized'
     $allow=Get-UefnAllowList
+    Check ($allow -contains 'editor.unrealengine.com:443' -and $allow -notcontains '*.unrealengine.com') 'the recent projects panel uses a specific HTTPS endpoint'
+    $profileDir=Join-Path $area 'guest local'
+    Initialize-UefnProjects $area $profileDir
+    $ini=Join-Path $profileDir 'UnrealEditorFortnite\Saved\Config\WindowsEditor\EditorPerProjectUserSettings.ini'
+    $projectDir=Join-Path $area 'User\Projects'
+    $lines=Get-Content -LiteralPath $ini
+    Check ((Test-Path -LiteralPath $projectDir -PathType Container) -and $lines[0] -eq '[/Script/ValkyrieEditor.ValkyrieEditorConfig]' -and $lines[1] -eq ('LastCreatedProjectLocation='+$projectDir.Replace('\','/'))) 'fresh editor settings point to an existing absolute projects folder'
+    [IO.File]::WriteAllText($ini,'LastCreatedProjectLocation=C:/My Projects')
+    Initialize-UefnProjects $area $profileDir
+    Check ([IO.File]::ReadAllText($ini) -ceq 'LastCreatedProjectLocation=C:/My Projects') 'relaunch preserves existing editor settings'
     Check ($allow -contains 'www.msftconnecttest.com:80' -and $allow -contains 'static-assets-prod.unrealengine.com') 'actual Windows probe and Epic sign-in assets are named'
     $config=Get-UefnTunnelConfig 4321
     Check ($config -match 'port: 4321' -and $config -match 'server: 127.0.0.1' -and $config -match 'MATCH,Wintainer') 'a nondefault guest relay port is used by the sole outbound'
     Check ($config -notmatch 'DIRECT|external-controller|rule-providers|proxy-providers') 'the generated configuration has no alternate egress or control server'
     $rejected=$false;try{Get-UefnTunnelConfig 0|Out-Null}catch{$rejected=$true}
     Check $rejected 'invalid guest relay port is rejected'
-    $newVm=ConvertFrom-CliArgs (Get-UefnVmArguments 'uefn-test' 16 '1280x800' $install $false $false)
+    $newVm=ConvertFrom-CliArgs (Get-UefnVmArguments 'uefn-test' 16 $defaultSize $install $false $false)
+    Check ($newVm.Named.Resolution -eq '1600x1000' -and $newVm.Named.Allow -contains 'editor.unrealengine.com:443') 'the CLI receives the larger desktop and recent projects endpoint'
     Check ($newVm.Named.Keep -and $newVm.Named.Json -and $newVm.Named.Network -eq 'proxy' -and $newVm.Named.Share[0] -eq $install) 'the real CLI parser accepts a kept VM and its read-only installation'
     $resumed=ConvertFrom-CliArgs (Get-UefnVmArguments 'uefn-test' 16 '1280x800' $install $true $false)
     Check ($resumed.Named.Resume -eq 'uefn-test' -and -not $resumed.Named.Keep -and $resumed.Named.WaitDesktop) 'the real CLI parser resumes the named kept VM with a ready desktop'

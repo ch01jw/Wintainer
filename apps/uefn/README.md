@@ -16,6 +16,12 @@ The default VM name is `uefn`. It is a **kept VM**: its disk remains after `wint
 
 `-Name`, `-MemoryGb` (16–32), `-Resolution`, `-NoView`, and `-CachePath` can be supplied. `-Temporary` creates a disposable VM instead; copy projects out before stopping it. When running the recipe from a source checkout, `-Launcher 'C:\Wintainer\wintainer.ps1'` selects a built package. A kept VM has the same Windows-update restrictions as other kept Wintainer VMs; export projects independently of the VM.
 
+## Creating a project
+
+Use **New Project** and choose a template. The recipe defaults to 1600×1000 so the dialog's bottom controls fit. If a running VM still uses a smaller desktop, run `.\wintainer.ps1 resolution uefn 1600x1000` with its VM name.
+
+Save projects on the writable guest disk. When the editor preferences file is absent, the recipe initializes the project location to `C:\WintainerApps\UEFN\User\Projects`. Existing preferences are preserved. If the dialog shows a relative location such as `Fortnite Projects`, enter that full guest path manually. A read-only installation mount does not copy projects back to the PC.
+
 ## Epic sign-in
 
 UEFN may take several minutes to load. When it requests device authentication, the recipe opens the official Epic activation page in the guest's logged-on desktop account. Sign in and approve it yourself. Wintainer does not copy host credentials, supply an account, or skip Epic authentication. A CAPTCHA or a second factor requires your input. Complete the request before Epic's device code expires; an expired request requires another editor launch.
@@ -40,6 +46,8 @@ This path supports TCP through HTTP CONNECT. It does not provide UDP/QUIC or unr
 
 ## Current validation
 
-On host 26300.10251, UEFN 43.00 with a read-only installation and 16 GB guest memory passed the writable-cache stage, downloaded its startup content, reached EOS `Online`, and successfully fetched its SDK configuration. Its official account page opened in the guest browser. Device-authentication requests expired without completed account approval. **Project creation, editing, saving and reopening still require the authenticated editor validation.** This is not yet a claim that all UEFN workflows work.
+On host 26300.10251 and guest 26100.10251 with 16 GB guest memory, UEFN 43.00 launched from a read-only mount and completed Epic sign-in after a retry. We created a basic island, turned off **Visible in Game** on a player spawn pad and saved locally. After closing and reopening the project in the same editor process, the setting was still off.
 
-The final Release build passed all 49 CTest tests and the read-only CLI suite passed 33 checks. Live checks covered window capture and input (including Korean text), clipboard, file-copy hashes, read-only file transfer cleanup, a simultaneous network-disabled VM, automation after closing its viewer, and persisted files after stopping and resuming a kept VM. The final guest agent also resumed the mounted installation twice successfully; the second resume ran this recipe and reached the Epic sign-in page again. These checks cover the exercised configurations, not every Windows build or application.
+The tested installation reported an available update and an unavailable server. Online playtesting, publishing, backup and sync remain unverified. The recent-projects web panel also reported a tunnel error. The recipe now allows its specific HTTPS endpoint on VM start. The endpoint change and initial preference file have offline tests only. The live test used the project location and resolution above, set manually.
+
+Earlier regression runs passed 49 CTest tests with the viewer closed and 33 read-only CLI checks. Live checks covered window capture and input (including Korean text), clipboard, file-copy hashes, read-only file transfer cleanup, a simultaneous network-disabled VM, automation after closing its viewer, and persisted files after stopping and resuming a kept VM. The guest agent also resumed the mounted installation twice successfully. These checks cover the exercised configurations.

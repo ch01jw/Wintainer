@@ -143,7 +143,7 @@ The package script stops when `DbiBoot.exe` does not match the pinned hash, usua
 - A kept VM belongs to the Wintainer image it was made on. While a kept VM exists, `yield` cannot remove that image, so a blocked cumulative update stays blocked until the kept VMs are deleted with `wintainer rm`. After a Windows update that changes the build, a kept VM made before it does not start. Keep nothing in a kept VM that you cannot install again.
 - Only one VM at a time can have the full desktop with the Start menu and taskbar. The other VMs show program windows.
 - A VM has no apps, not even Notepad. Mount a program folder of the PC, or install inside the VM.
-- Graphics support depends on the host and guest drivers. A mounted UEFN installation has reached D3D12 initialization and Epic authentication on the tested PC; this does not establish compatibility with every game or rendering feature. See the [UEFN recipe and its validation limits](apps/uefn/README.md).
+- Graphics support depends on the host and guest drivers. On the tested PC we signed in to a read-only mounted UEFN installation, created a project, edited a spawn pad and verified the saved change after reopening the project. Online playtesting remains unverified. See the [UEFN recipe and its validation limits](apps/uefn/README.md).
 - The Windows in the VM is always the same version as the host.
 - A command takes 1 to 5 seconds, which is too slow for fast, continuous input.
 

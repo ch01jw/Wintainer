@@ -13,7 +13,7 @@ param(
     [Parameter(Mandatory=$true)][string]$FortnitePath,
     [ValidatePattern('^[a-zA-Z0-9_-]{1,32}$')][string]$Name = 'uefn',
     [ValidateRange(16,32)][int]$MemoryGb = 16,
-    [ValidatePattern('^[0-9]{3,4}x[0-9]{3,4}$')][string]$Resolution = '1280x800',
+    [ValidatePattern('^[0-9]{3,4}x[0-9]{3,4}$')][string]$Resolution = '1600x1000',
     [string]$Launcher,
     [string]$CachePath,
     [switch]$Resume,
@@ -30,7 +30,7 @@ function Get-UefnAllowList {
     return @('epicgames.com','*.epicgames.com','epicgames.dev','*.epicgames.dev',
         'epicgames.net','*.epicgames.net','egdownload.fastly-edge.com',
         'epicgames-download1.akamaized.net','egs-cloudfront-chunks.epicgamescdn.com',
-        'd9hrb6l2qyimt.cloudfront.net','static-assets-prod.unrealengine.com',
+        'd9hrb6l2qyimt.cloudfront.net','static-assets-prod.unrealengine.com','editor.unrealengine.com:443',
         'hcaptcha.com','*.hcaptcha.com','www.msftconnecttest.com:80')
 }
 
@@ -200,6 +200,7 @@ try {
     $reply = Invoke-UefnGuest $vm ("& '$guestTools\Guest-UEFN.ps1' -ExpectedComputerName '$machine' -HelperSha256 '$($pin.executable_sha256)'") 120
     Write-Output $reply
     Write-Host "UEFN started in $Name ($vm). Complete Epic sign-in in its browser when asked."
+    Write-Host 'For new projects, use the guest folder C:\WintainerApps\UEFN\User\Projects if the location field shows a relative path.'
     if (-not $NoView) { & $script:UefnLauncher view $vm }
     if ($Temporary -or ($Retry -and -not $record.kept)) { Write-Warning 'This VM is temporary. Copy your projects out before stopping it.' }
     else { Write-Host 'The VM disk is kept. Stop it with wintainer stop; use this script with -Resume to open it again.' }

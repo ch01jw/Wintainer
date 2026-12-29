@@ -1056,7 +1056,9 @@ int main() {
                   "image retirement accepts an unknown field");
             {
                 Manager isolated(parent / dbi::wide(new_id()), owner.sid, fake_runner(active));
-                rejects([&] { isolated.dispatch({{"method", "image_cleanup_plan"}, {"image_key", std::string(64, 'a')}}, "S-1-5-18"); },
+                // Guest test runners can be LocalSystem. Always supply a different owner for this rejection.
+                const auto other_sid = owner.sid == "S-1-5-18" ? "S-1-5-19" : "S-1-5-18";
+                rejects([&] { isolated.dispatch({{"method", "image_cleanup_plan"}, {"image_key", std::string(64, 'a')}}, other_sid); },
                     "cleanup inspection cannot select another authenticated owner");
             }
             check(ping.at("ok") && ping["result"]["owner_sid"] == owner.sid, "real named pipe authenticates current user");

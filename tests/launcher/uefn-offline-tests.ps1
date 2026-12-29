@@ -7,8 +7,8 @@ $fail=0
 function Check([bool]$Ok,[string]$Message){if($Ok){"ok   $Message"}else{"FAIL $Message";$script:fail++}}
 # Import full definitions at script scope so their parameter declarations are preserved.
 foreach($spec in @(
-    @{File='apps\uefn\Start-UEFN.ps1';Names=@('Get-UefnAllowList','Get-UefnVmArguments','Assert-UefnInstallation','Get-UefnNetworkHelper','Invoke-UefnCli','Invoke-UefnGuest')},
-    @{File='apps\uefn\Guest-UEFN.ps1';Names=@('Get-UefnTunnelConfig','Get-UefnBrowserFailure')},
+    @{File='apps\uefn\Start-UEFN.ps1';Names=@('Get-UefnAllowList','Get-UefnVmArguments','Assert-UefnInstallation','Get-UefnNetworkHelper','Invoke-UefnCli','Invoke-UefnGuest','Get-UefnRetryId')},
+    @{File='apps\uefn\Guest-UEFN.ps1';Names=@('Get-UefnTunnelConfig','Get-UefnBrowserFailure','Write-UefnSignInState')},
     @{File='scripts\wintainer.ps1';Names=@('L','Split-Volume','Split-VmPath','ConvertTo-MemoryMb','Join-CommandLine','ConvertFrom-CliArgs')},
     @{File='scripts\dbi-workspace.ps1';Names=@('Remove-TransferItem','Test-TreeHasLink')}
 )){
@@ -39,6 +39,29 @@ try {
     $resumed=ConvertFrom-CliArgs (Get-UefnVmArguments 'uefn-test' 16 '1280x800' $install $true $false)
     Check ($resumed.Named.Resume -eq 'uefn-test' -and -not $resumed.Named.Keep -and $resumed.Named.WaitDesktop) 'the real CLI parser resumes the named kept VM with a ready desktop'
     $actualCli=${function:Invoke-UefnCli}
+    $mount=@{host_path=$install;state='Attached';read_only=$true}
+    $record=@{id=[guid]::NewGuid().ToString();label='uefn-test';state='Running';memory_mb=16384;network='proxy';host_shares=@($mount)}
+    Check ((Get-UefnRetryId $record 'uefn-test' $install) -eq $record.id) 'retry pins the running VM by id after checking the mounted source'
+    foreach($change in @(@{last_known_record=$true},@{label='other'},@{state='Stopped'},@{network='none'},@{host_shares=@()},@{host_shares=@($mount,$mount)})){
+        $invalid=$record.Clone()
+        foreach($key in $change.Keys){$invalid[$key]=$change[$key]}
+        $rejected=$false;try{Get-UefnRetryId $invalid 'uefn-test' $install|Out-Null}catch{$rejected=$true}
+        Check $rejected ('retry rejects incompatible record: '+$change.Keys)
+    }
+    $mount.read_only=$false
+    $rejected=$false;try{Get-UefnRetryId $record 'uefn-test' $install|Out-Null}catch{$rejected=$true}
+    Check $rejected 'retry refuses a writable installation'
+    $DataRoot=$area
+    $EditorPid=100
+    Write-UefnSignInState 'starting' $null $null
+    Write-UefnSignInState 'expired' 101 $null
+    $statusFile=Join-Path $area 'signin-status.json'
+    Check ((Get-Content $statusFile -Raw|ConvertFrom-Json).state -eq 'expired') 'an expired sign-in replaces the browser state'
+    $EditorPid=200
+    Write-UefnSignInState 'starting' $null $null
+    $EditorPid=100
+    Write-UefnSignInState 'editor_exited' 101 $null
+    Check ((Get-Content $statusFile -Raw|ConvertFrom-Json).state -eq 'starting') 'a stale watcher leaves a later retry alone'
     function Invoke-UefnCli([string[]]$Words){$script:guestCall=$Words;return [pscustomobject]@{stdout='ready';exit_code=0;timed_out=$false}}
     try {
         $reply=Invoke-UefnGuest 'abc123' "Write-Output 'fixture with spaces'" 30

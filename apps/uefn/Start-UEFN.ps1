@@ -5,6 +5,8 @@ Starts the installed UEFN in a kept Wintainer VM, with a writable cache and gues
 .\apps\uefn\Start-UEFN.ps1 -FortnitePath 'D:\Epic Games\Fortnite'
 .EXAMPLE
 .\apps\uefn\Start-UEFN.ps1 -FortnitePath 'D:\Epic Games\Fortnite' -Resume
+.EXAMPLE
+.\apps\uefn\Start-UEFN.ps1 -FortnitePath 'D:\Epic Games\Fortnite' -Retry
 #>
 [CmdletBinding()]
 param(
@@ -15,6 +17,7 @@ param(
     [string]$Launcher,
     [string]$CachePath,
     [switch]$Resume,
+    [switch]$Retry,
     [switch]$Temporary,
     [switch]$NoView
 )
@@ -47,6 +50,19 @@ function Get-UefnVmArguments([string]$VmName,[int]$Memory,[string]$Size,[string]
     $words += @('-m',"${Memory}g",'-d','--wait-desktop','--resolution',$Size,
         '-v',"${Install}:ro",'--network','proxy','--allow',((Get-UefnAllowList) -join ','),'--json')
     return $words
+}
+
+function Get-UefnRetryId($Record,[string]$VmName,[string]$Install) {
+    if ($Record.last_known_record -or $Record.state -ne 'Running' -or $Record.label -ine $VmName -or
+        $Record.id -notmatch '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' -or
+        $Record.network -ne 'proxy' -or $Record.memory_mb -lt 16384) {
+        throw 'Retry needs the named running UEFN VM with proxy networking and at least 16 GB. For a stopped kept VM use -Resume.'
+    }
+    $shares = @($Record.host_shares | Where-Object { $_.host_path -ieq $Install -and $_.state -eq 'Attached' })
+    if ($shares.Count -ne 1 -or $shares[0].read_only -isnot [bool] -or -not $shares[0].read_only) {
+        throw 'Retry requires the same read-only Fortnite mount.'
+    }
+    return [string]$Record.id
 }
 
 function Get-UefnNetworkHelper([string]$Directory, $Pin) {
@@ -137,7 +153,9 @@ function Invoke-UefnGuest([string]$Vm, [string]$Script, [int]$Timeout=120) {
     return $reply.stdout
 }
 
-if ($Resume -and $Temporary) { throw '-Resume and -Temporary cannot be combined.' }
+if (([int]$Resume.IsPresent + [int]$Temporary.IsPresent + [int]$Retry.IsPresent) -gt 1) {
+    throw 'Choose only one of -Retry, -Resume or -Temporary.'
+}
 $FortnitePath = Assert-UefnInstallation $FortnitePath
 if (-not $Launcher) {
     $packageRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
@@ -146,26 +164,44 @@ if (-not $Launcher) {
 }
 if (-not (Test-Path -LiteralPath $Launcher -PathType Leaf)) { throw "Wintainer launcher not found: $Launcher" }
 $script:UefnLauncher = [IO.Path]::GetFullPath($Launcher)
+if ($Retry) {
+    $record = (& $script:UefnLauncher inspect $Name | Out-String) | ConvertFrom-Json
+    $vm = Get-UefnRetryId $record $Name $FortnitePath
+    $active = Invoke-UefnGuest $vm "[bool](Get-Process UnrealEditorFortnite-Win64-Shipping -ErrorAction SilentlyContinue)"
+    if (([string]$active).Trim() -ne 'False') {
+        throw 'Close UEFN or dismiss its expired login dialog in the VM before using -Retry. No running editor was stopped.'
+    }
+}
 if (-not $CachePath) { $CachePath = Join-Path $env:LOCALAPPDATA 'Wintainer\downloads\mihomo-1.19.36' }
 $pin = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'mihomo.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-$helper = Get-UefnNetworkHelper $CachePath $pin
-$words = Get-UefnVmArguments $Name $MemoryGb $Resolution $FortnitePath ([bool]$Resume) ([bool]$Temporary)
-$started = Invoke-UefnCli $words
-$vm = [string]$started.vm
-if (-not $vm -or $started.partial) { throw 'The VM was not fully prepared; UEFN has not been started.' }
+if (-not $Retry) {
+    $helper = Get-UefnNetworkHelper $CachePath $pin
+    $words = Get-UefnVmArguments $Name $MemoryGb $Resolution $FortnitePath ([bool]$Resume) ([bool]$Temporary)
+    $started = Invoke-UefnCli $words
+    $vm = [string]$started.vm
+    if (-not $vm -or $started.partial) { throw 'The VM was not fully prepared; UEFN has not been started.' }
+}
 $guestTools = 'C:\WintainerApps\UEFN\Tools'
 try {
     $machine = Invoke-UefnGuest $vm "New-Item -ItemType Directory -Path '$guestTools' -Force | Out-Null; [Environment]::MachineName"
     $machine = ([string]$machine).Trim()
     if ($machine -notmatch '^[A-Za-z0-9-]{1,63}$') { throw 'Could not identify the guest computer.' }
-    $null = Invoke-UefnCli @('cp',$helper,"${vm}:$guestTools\mihomo.exe",'--json')
+    if ($Retry) {
+        # The running helper holds its executable open. Reuse only the installed, pinned guest copy.
+        $digest = Invoke-UefnGuest $vm "(Get-FileHash -LiteralPath '$guestTools\mihomo.exe' -Algorithm SHA256 -ErrorAction SilentlyContinue).Hash"
+        if (([string]$digest).Trim() -ine $pin.executable_sha256) {
+            throw 'The running VM does not have the expected UEFN helper. Stop the kept VM and use -Resume.'
+        }
+    } else {
+        $null = Invoke-UefnCli @('cp',$helper,"${vm}:$guestTools\mihomo.exe",'--json')
+        $null = Invoke-UefnCli @('cp',(Join-Path $CachePath 'LICENSE.mihomo.txt'),"${vm}:$guestTools\LICENSE.mihomo.txt",'--json')
+    }
     $null = Invoke-UefnCli @('cp',(Join-Path $PSScriptRoot 'Guest-UEFN.ps1'),"${vm}:$guestTools\Guest-UEFN.ps1",'--json')
-    $null = Invoke-UefnCli @('cp',(Join-Path $CachePath 'LICENSE.mihomo.txt'),"${vm}:$guestTools\LICENSE.mihomo.txt",'--json')
     $reply = Invoke-UefnGuest $vm ("& '$guestTools\Guest-UEFN.ps1' -ExpectedComputerName '$machine' -HelperSha256 '$($pin.executable_sha256)'") 120
     Write-Output $reply
     Write-Host "UEFN started in $Name ($vm). Complete Epic sign-in in its browser when asked."
     if (-not $NoView) { & $script:UefnLauncher view $vm }
-    if ($Temporary) { Write-Warning 'This VM is temporary. Copy your projects out before stopping it.' }
+    if ($Temporary -or ($Retry -and -not $record.kept)) { Write-Warning 'This VM is temporary. Copy your projects out before stopping it.' }
     else { Write-Host 'The VM disk is kept. Stop it with wintainer stop; use this script with -Resume to open it again.' }
 } catch {
     Write-Warning "UEFN setup did not finish. VM $vm is still available for inspection."

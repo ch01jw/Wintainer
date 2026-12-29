@@ -105,7 +105,7 @@ public static class UefnDesktopLaunch {
 }
 '@
     # The short-lived device URL stays in memory. No URL, code, password or token is written to our status file.
-    return [UefnDesktopLaunch]::Start($session,$browser,('--no-first-run "'+$Url.AbsoluteUri+'"'))
+    return [UefnDesktopLaunch]::Start($session,$browser,('--no-first-run --new-window "'+$Url.AbsoluteUri+'"'))
 }
 
 function Get-UefnBrowserFailure([Exception]$Exception) {
@@ -122,6 +122,15 @@ function Get-UefnBrowserFailure([Exception]$Exception) {
     return $failure
 }
 
+function Write-UefnSignInState($State,$BrowserPid,$Failure) {
+    if ($State -ne 'starting') {
+        $current = Get-Content -LiteralPath (Join-Path $DataRoot 'signin-status.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($current.editor_pid -ne $EditorPid) { return }
+    }
+    @{state=$State;editor_pid=$EditorPid;browser_pid=$BrowserPid;failure=$Failure;time=[DateTime]::UtcNow.ToString('o')} |
+        ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $DataRoot 'signin-status.json') -Encoding UTF8
+}
+
 if ($Mode -eq 'WatchLogin') {
     $state = 'no_sign_in_request'
     $browserPid = $null
@@ -133,19 +142,24 @@ if ($Mode -eq 'WatchLogin') {
         while ([DateTime]::UtcNow -lt $deadline) {
             if (-not (Get-Process -Id $EditorPid -ErrorAction SilentlyContinue)) { $state='editor_exited'; break }
             if ((Test-Path -LiteralPath $log) -and (Get-Item -LiteralPath $log).LastWriteTimeUtc -ge $editorStarted) {
+                if ((Get-Content -LiteralPath $log -Tail 300 -Encoding UTF8) -match 'EOS_Auth_PinGrantExpired') {
+                    $state='expired'
+                    break
+                }
+                if ($browserPid) { Start-Sleep -Seconds 5; continue }
                 $entry = Select-String -LiteralPath $log -Pattern 'VerificationUrlComplete=(https://www\.epicgames\.com/activate\?[^\s]+)' |
                     Select-Object -Last 1
                 if ($entry) {
                     $browserPid = Open-UefnAccountPortal ([uri]$entry.Matches[0].Groups[1].Value)
                     $state = 'browser_opened'
-                    break
+                    Write-UefnSignInState $state $browserPid $null
+                    $entry = $null
                 }
             }
             Start-Sleep -Seconds 3
         }
     } catch { $state='browser_unavailable'; $failure=Get-UefnBrowserFailure $_.Exception }
-    @{state=$state;browser_pid=$browserPid;failure=$failure;time=[DateTime]::UtcNow.ToString('o')} |
-        ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $DataRoot 'signin-status.json') -Encoding UTF8
+    Write-UefnSignInState $state $browserPid $failure
     if ($failure) {
         # A bounded diagnostic contains only the stage and numeric code, never the device URL.
         Write-Error ("Epic browser could not open: {0} (Win32 {1}). See signin-status.json." -f $failure.stage,$failure.win32) -ErrorAction Continue
@@ -201,6 +215,8 @@ $env:TMP = $env:TEMP
 $arguments = @('-UserDir="'+(Join-Path $DataRoot 'User')+'"',
     '-ABSLOG="'+(Join-Path $DataRoot 'Logs\UEFN.log')+'"','-httpproxy="'+$proxy.AbsoluteUri+'"')
 $process = Start-Process -FilePath $editor -WorkingDirectory (Split-Path $editor -Parent) -ArgumentList $arguments -PassThru
+$EditorPid = $process.Id
+Write-UefnSignInState 'starting' $null $null
 $watch = "& '"+($PSCommandPath -replace "'","''")+"' -ExpectedComputerName '"+$ExpectedComputerName+"' -Mode WatchLogin -DataRoot '"+($DataRoot -replace "'","''")+"' -EditorPid "+$process.Id
 $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($watch))
 # Process-local policy permits this copied recipe in a fresh guest; no persisted policy is changed.

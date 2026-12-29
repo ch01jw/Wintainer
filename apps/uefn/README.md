@@ -20,6 +20,14 @@ The default VM name is `uefn`. It is a **kept VM**: its disk remains after `wint
 
 UEFN may take several minutes to load. When it requests device authentication, the recipe opens the official Epic activation page in the guest's logged-on desktop account. Sign in and approve it yourself. Wintainer does not copy host credentials, supply an account, or skip Epic authentication. A CAPTCHA or a second factor requires your input. Complete the request before Epic's device code expires; an expired request requires another editor launch.
 
+If the VM is still running, dismiss the editor's login failure dialog and wait for UEFN to close. Run the following with the original VM name and installation path. A fresh request opens in a new guest browser window. Use that window even if an older login tab is still visible.
+
+```powershell
+.\apps\uefn\Start-UEFN.ps1 -FortnitePath 'D:\Epic Games\Fortnite' -Name uefn -Retry
+```
+
+`-Retry` checks the live VM, read-only mount and pinned guest helper before starting the editor again. It keeps the VM, files and network settings in place. Use `-NoView` if the viewer is already open. It never closes an active editor. For a stopped kept VM, use `-Resume` instead. The guest file `C:\WintainerApps\UEFN\signin-status.json` reports launch progress and detected expiration. A browser launch does not prove account approval.
+
 The allow list covers Epic's own sign-in page and CAPTCHA assets. A third-party social sign-in provider may need additional domains. You can instead use the official activation link in your own browser. Do not publish editor logs or activation URLs: they can contain account information and temporary codes.
 
 ## How networking works
